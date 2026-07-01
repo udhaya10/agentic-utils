@@ -7,6 +7,8 @@
 > All probes in this document were run against a real codebase (Stock-Monitor,
 > tldr-code v0.4.0) and their outputs are captured in the `.probes/` directories
 > alongside the dossiers. Probe types: `happy` = working/verified, `failure` = error case.
+>
+> **Re-audit 2026-07-01:** `embed` now REFUSES standalone work when a daemon owns the store, and `--include-vectors` was removed (see P16, struck below). `warm` returns an immediate async ack (no longer blocks ~30s) and warms only the structural World-1 cache. The global `--oneshot`/`--local` flag is available on daemon-capable commands. See each command's tool card.
 
 ---
 
@@ -232,8 +234,8 @@ tldr stats [OPTIONS]
 ```
 
 > **v0.4.0 known bug**: `tldr stats` always returns empty data. Most commands bypass the
-> daemon (`try_daemon_route` falls back to direct). Even the 8 that do route never write
-> to `~/.tldr/stats.jsonl`. Use `tldr daemon status` Salsa counters as the routing health
+> daemon (they fall back to direct execution). Even the 8 that do route never record usage
+> data. Use `tldr daemon status` Salsa counters as the routing health
 > signal instead. Do not troubleshoot empty stats in v0.4.0.
 
 | # | Command | Type |
@@ -350,7 +352,7 @@ tldr embed [OPTIONS] <PATH>
 | P13 | `tldr embed backend/providers -m bogus-model` | failure — invalid model |
 | P14 | `tldr embed backend/providers --langs py` | happy — filter by extension |
 | P15 | `tldr embed backend/providers --langs python` | failure — lang names rejected (use extensions) |
-| P16 | `tldr embed backend/providers --include-vectors` | happy — include raw vectors in output |
+| P16 | ~~`tldr embed backend/providers --include-vectors`~~ | **REMOVED (re-audit 2026-07-01)** — `--include-vectors` is no longer in `embed --help`; the flag was dropped upstream |
 | P17 | `tldr embed backend/providers --no-cache` | happy — bypass embedding cache |
 | P18 | `tldr embed backend/providers -o /tmp/embeddings.json` | happy — output to file |
 | P19 | `tldr embed backend/providers -q` | happy — quiet |

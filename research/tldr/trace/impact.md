@@ -1,5 +1,7 @@
 # Command: `tldr impact`
 
+> ⚠️ **Maintainer-facing internals — do not propagate.** The file and folder locations in this dossier (e.g. `crates/…`, `~/.tldr/…`, on-disk cache and state paths) — together with source-line citations and internal symbol names — exist here only to keep the dossier reproducible and auditable. **They must NOT appear in any other file.** No `SKILL.md`, tool card, `AGENTS.md`, or runbook may reference a file path, source line, or internal symbol taken from this dossier. Those files address `tldr` only through its CLI surface: subcommands, flags, output schema, exit codes, and recovery hints.
+
 ## Environment Pin
 
 | Field | Value |
@@ -7,13 +9,24 @@
 | `tldr --version` | 0.4.0 |
 | Build features | `semantic` (verified via runtime probe on 2026-05-21) |
 | Target repo | Stock-Monitor @ commit `e601869` |
-| Upstream `tldr-code` pinned to | local clone at `/Users/udhayakumar/Workspace/03-Parcadei-Ecosystem/tldr-code` @ `6c4011a` (release v0.4.0) |
+| Upstream `tldr-code` pinned to | local clone at `/Users/udhayakumar/Workspace/03-Parcadei-Ecosystem/tldr-code` @ `8e545bc` (2026-06-28, v0.4.0); original audit @ `6c4011a` |
 | Daemon state at probe time | warm (cycled mid-probe for P15/P16) |
+| Routing model | **Legacy `try_daemon_route` with silent local fallback** — NOT converted to ADR-10 (verified 2026-06-30). `tldr impact` still computes locally when no daemon is present. |
 | OS | darwin 25.2.0 |
-| Probe date | 2026-05-22 |
+| Probe date | 2026-06-30 (re-audit); original audit 2026-05-22 |
 
 Re-run all evidence via [`impact.probes/probe.sh`](./impact.probes/probe.sh).
 See also: [agent-oriented tool card](../../tool-cards/trace/impact.md).
+
+---
+
+## Re-audit 2026-06-30 — what changed since the 2026-05-22 audit
+
+Re-verified against the built binary (tldr v0.4.0, tldr-code HEAD `8e545bc`):
+
+- **`tldr impact` was NOT part of the ADR-10 DaemonRoute conversion.** The 2026-06-27 `TLDR-7pp.1.5` change converted `structure`, `tree`, `calls`, `extract`, `imports`, `importers`, `dead`, and `context` to require a running daemon (fail-loud) — but **`impact` was left on the legacy `try_daemon_route` path**. Confirmed empirically: with the daemon registry EMPTY, `tldr impact <function> <path>` still returns a full result (no "daemon not running" error). So unlike its sibling trace command `dead`, impact retains a **transparent local fallback** — the `try_daemon_route` snippet in "Source Code Reality" below is still accurate.
+- The global **`--oneshot`** (alias `--local`) flag exists and forces local compute, but for `impact` it is OPTIONAL (the command already falls back locally). This is the key divergence from the ADR-10 commands.
+- All other documented nuances (references-enrichment fallback ignores `--depth`, `--type-aware` is a zeroed placeholder, 500-reference cap, identical depth-1/depth-10 output on Python) were re-confirmed and remain accurate.
 
 ---
 

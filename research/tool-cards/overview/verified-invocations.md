@@ -7,6 +7,8 @@
 > All probes in this document were run against a real codebase (Stock-Monitor,
 > tldr-code v0.4.0) and their outputs are captured in the `.probes/` directories
 > alongside the dossiers. Probe types: `happy` = working/verified, `failure` = error case.
+>
+> **ADR-10 (re-audit 2026-07-01):** `structure`, `tree`, `extract`, `imports`, and `importers` now REQUIRE a running daemon — a bare invocation below fails with `Error: daemon not running — start it with: tldr daemon start …` unless a daemon is up or you add the global `--oneshot` (alias `--local`) flag (e.g. `tldr --oneshot structure backend`). `definition` and `explain` are unaffected (they compute locally). See each command's tool card.
 
 ---
 

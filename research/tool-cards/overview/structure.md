@@ -6,6 +6,8 @@
 
 **Pitch**: Function, class, and import inventory of a file or directory — tree-sitter parsed, with line numbers, across every source file in the target.
 
+**Daemon (ADR-10)**: `tldr structure` requires a running daemon — with none it fails loudly (`Error: daemon not running — start it with: tldr daemon start …`). Start one (`tldr daemon start -p "$(pwd)"`) or pass the global `--oneshot` (alias `--local`) flag for a one-off local run.
+
 **Why reach for it**
 - Replaces "read 50 files to learn what exists" with one JSON call
 - Aggregates across a whole directory; `tldr extract` only handles one file at a time

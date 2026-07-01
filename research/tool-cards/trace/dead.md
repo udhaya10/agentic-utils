@@ -6,6 +6,8 @@
 
 **Pitch**: Project-wide unreachable-function detector — what code is safe to delete.
 
+**Daemon (ADR-10)**: `tldr dead` requires a running daemon — with none it fails loudly (`Error: daemon not running — start it with: tldr daemon start …`). Start one (`tldr daemon start -p "$(pwd)"`) or pass the global `--oneshot` (alias `--local`) flag for a one-off local run.
+
 **Why reach for it**
 - Replaces hand-rolled `grep` with framework-aware analysis (`'use server'`, `.d.ts`, decorators all handled)
 - Splits results into definitively-dead (zero refs) and possibly-dead (single ref = the definition itself)

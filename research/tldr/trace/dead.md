@@ -1,5 +1,7 @@
 # Command: `tldr dead`
 
+> ⚠️ **Maintainer-facing internals — do not propagate.** The file and folder locations in this dossier (e.g. `crates/…`, `~/.tldr/…`, on-disk cache and state paths) — together with source-line citations and internal symbol names — exist here only to keep the dossier reproducible and auditable. **They must NOT appear in any other file.** No `SKILL.md`, tool card, `AGENTS.md`, or runbook may reference a file path, source line, or internal symbol taken from this dossier. Those files address `tldr` only through its CLI surface: subcommands, flags, output schema, exit codes, and recovery hints.
+
 ## Environment Pin
 
 | Field | Value |
@@ -7,13 +9,27 @@
 | `tldr --version` | 0.4.0 |
 | Build features | `semantic` (verified; dead itself is non-semantic) |
 | Target repo | Stock-Monitor @ commit `e601869` |
-| Upstream `tldr-code` pinned to | local clone @ `6c4011a` (release v0.4.0) |
+| Upstream `tldr-code` pinned to | local clone @ `8e545bc` (2026-06-28, v0.4.0); original audit @ `6c4011a` |
 | Daemon state at probe time | mixed (P17 cold, P18/P19 warm) |
+| Routing model | **ADR-10 no-silent-fallback** — `tldr dead` requires a running daemon; `--oneshot` (alias `--local`) is the only sanctioned local path |
 | OS | darwin 25.2.0 |
-| Probe date | 2026-05-22 |
+| Probe date | 2026-06-30 (re-audit); original audit 2026-05-22 |
 
 Re-run all evidence via [`dead.probes/probe.sh`](./dead.probes/probe.sh).
 See also: [agent-oriented tool card](../../tool-cards/trace/dead.md).
+
+---
+
+## Re-audit 2026-06-30 — what changed since the 2026-05-22 audit
+
+`tldr dead` was converted to **honest DaemonRoute under ADR-10** (2026-06-27, `TLDR-7pp.1.5`). Verified against the built binary (tldr v0.4.0, tldr-code HEAD `8e545bc`):
+
+- **Now requires a running daemon.** With no daemon, `tldr dead <path>` fails loudly with:
+  ```text
+  Error: daemon not running — start it with: tldr daemon start  (or run `tldr dead --oneshot` for a one-off local compute)
+  ```
+  The global **`--oneshot`** flag (alias **`--local`**) is the ONLY sanctioned way to compute locally without a daemon.
+- This REPLACES the old silent `try_daemon_route` auto-fallback model: the `try_daemon_route` snippet in "Source Code Reality" below is now `DaemonRoute`, and there is no transparent local fallback. Any "cold daemon falls through to direct-compute" reading in the probe matrix is corrected — cold/no-daemon now ERRORS unless `--oneshot` is given. Output *shape* under `--oneshot` matches the old direct-compute output.
 
 ---
 

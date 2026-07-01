@@ -37,7 +37,7 @@ The discriminator is **what you already have going in**, not what you want out.
 | One example function or file | Other functions/files that are like it | `tldr similar` |
 | Two specific functions or files | A single number scoring how alike they are | `tldr dice` |
 | A function name + its callees as one bundle | An LLM-ready markdown pack to hand to another model | `tldr context` |
-| Stale or cold vector index before semantic/similar | Check embedding cache health; supervisor refreshes automatically | `tldr embed` (managed by supervisor) |
+| Stale or cold vector index before semantic/similar | Ensure a daemon is running with a warm vector index (`semantic` is daemon-served) | `tldr daemon status` / `tldr embed` |
 
 **Default: `tldr search` first, always — if you have any token to anchor on.** It's the cheapest, fastest, most deterministic. Sub-second on most repos, no model inference, no embedding cache to warm. Escalate only when search returns empty AND you genuinely have no shared vocabulary with the codebase.
 
@@ -127,18 +127,20 @@ tldr similar <file> [-F <function>] [-n <top>] [-t <threshold>] [-p <ABSOLUTE_PA
 
 ---
 
-### `tldr embed` — vector embedding cache (managed by supervisor)
+### `tldr embed` — vector embedding cache (daemon-served)
 
-The supervisor daemon (`tldr-cli-demon`) manages `tldr embed` automatically — periodic refreshes keep the vector index current. Agents should **not** run `tldr embed` directly.
+`tldr semantic`/`similar` are daemon-served ("one warm path"): they read a warm vector index rather than embedding inline. Prefer letting the index be managed for you — if a supervisor (`tldr-ctl`) runs it keeps the index current, and when a daemon owns the store standalone `tldr embed` is refused anyway. Otherwise you can build it once with `tldr embed <path>`.
 
-**Check cache health**:
+**Check readiness**:
 ```bash
-ls ~/.tldr/embeddings/ 2>/dev/null | head -5 || echo "no embedding cache found"
+tldr daemon status -p "$(pwd)"    # inspect "semantic_index": warm / building / cold
+# or, if a supervisor manages this project:
+tldr-ctl status
 ```
 
-If the cache is missing and the project is registered with the supervisor, the embed is likely still building — check `tldr-ctl status`. If not registered, tell the user: `cd <project-root> && tldr-ctl init`.
+If the index is still building, wait and re-check. With no daemon at all, `tldr semantic` errors `Error: daemon not started — run tldr daemon start`.
 
-> **Two caches, two commands**: `tldr warm` handles the Salsa structural cache. `tldr embed` handles the vector embedding cache. They are completely independent. Both are managed by the supervisor.
+> **Two caches, two commands**: `tldr warm` pre-populates the Salsa structural cache; `tldr embed` builds the vector embedding cache. They are independent — and under "one warm path" `semantic`/`similar` are served from the daemon's warm vector index, not built on demand.
 
 **Killer detail**: `--langs` accepts comma-separated file **extensions** (`py,rs,ts`), NOT language names — passing `--langs python` silently drops the filter and embeds all files.
 

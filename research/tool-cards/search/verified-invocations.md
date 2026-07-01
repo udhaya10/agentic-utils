@@ -7,6 +7,8 @@
 > All probes in this document were run against a real codebase (Stock-Monitor,
 > tldr-code v0.4.0) and their outputs are captured in the `.probes/` directories
 > alongside the dossiers. Probe types: `happy` = working/verified, `failure` = error case.
+>
+> **ADR-10 / one-warm-path (re-audit 2026-07-01):** `context` now REQUIRES a running daemon (or the global `--oneshot`/`--local` flag) — bare invocations otherwise fail with `Error: daemon not running …`. `semantic` is daemon-served: with no daemon it errors `Error: daemon not started — run tldr daemon start` (it no longer builds an index inline). `search` and `dice` compute locally and are unaffected. See each command's tool card.
 
 ---
 

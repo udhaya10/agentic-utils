@@ -6,6 +6,8 @@
 
 **Pitch**: Recursive directory listing that respects `.gitignore` by default and returns structured JSON nodes — no AST, just files.
 
+**Daemon (ADR-10)**: `tldr tree` requires a running daemon — with none it fails loudly (`Error: daemon not running — start it with: tldr daemon start …`). Start one (`tldr daemon start -p "$(pwd)"`) or pass the global `--oneshot` (alias `--local`) flag for a one-off local run.
+
 **Why reach for it**
 - One call replaces `ls -R` plus a hand-written ignore filter — `node_modules`, `.venv`, build outputs are excluded automatically
 - Structured JSON is `jq`-navigable; no parsing ASCII tree output

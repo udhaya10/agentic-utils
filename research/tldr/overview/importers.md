@@ -1,5 +1,7 @@
 # Command: `tldr importers`
 
+> ⚠️ **Maintainer-facing internals — do not propagate.** The file and folder locations in this dossier (e.g. `crates/…`, `~/.tldr/…`, on-disk cache and state paths) — together with source-line citations and internal symbol names — exist here only to keep the dossier reproducible and auditable. **They must NOT appear in any other file.** No `SKILL.md`, tool card, `AGENTS.md`, or runbook may reference a file path, source line, or internal symbol taken from this dossier. Those files address `tldr` only through its CLI surface: subcommands, flags, output schema, exit codes, and recovery hints.
+
 ## Environment Pin
 
 | Field | Value |
@@ -7,13 +9,25 @@
 | `tldr --version` | 0.4.0 |
 | Build features | `semantic` |
 | Target repo | Stock-Monitor @ commit `e601869` (mixed Python + TypeScript webui) |
-| Upstream `tldr-code` pinned to | local clone @ `6c4011a` (release v0.4.0) |
+| Upstream `tldr-code` pinned to | local clone @ `8e545bc` (2026-06-28, v0.4.0) |
 | Daemon state at probe time | mixed (probe.sh cycles cold→warm; P16/P19 cold, P17/P18/P21 warm) |
+| Routing model | **ADR-10 no-silent-fallback** — `importers` is daemon-capable; it requires a running daemon and fails loudly when absent; `--oneshot` (alias `--local`) is the only sanctioned local path (re-verified 2026-06-30) |
 | OS | darwin 25.2.0 |
-| Probe date | 2026-05-22 |
+| Probe date | 2026-06-30 (re-audit); original audit 2026-05-22 |
 
 Re-run all evidence via [`importers.probes/probe.sh`](./importers.probes/probe.sh).
 See also: [agent-oriented tool card](../../tool-cards/overview/importers.md).
+
+---
+
+## Re-audit 2026-06-30 — what changed since the 2026-05-22 audit
+
+The original audit ran BEFORE tldr-code's daemon overhaul, so its "auto-route, silently fall back to direct-compute" mental model is now wrong. The `importers` CLI surface (`<MODULE> [PATH]`, `-l/--lang`, `-m/--limit`, `-f/--format`, `-q`) is unchanged, but the **routing model changed**. Deltas captured this re-audit (verified via `--help` + `--oneshot`):
+
+1. **ADR-10 "no silent fallback" (2026-06-27).** `importers` is daemon-capable and now **requires a running daemon by default; it fails loudly when one is absent** instead of silently computing locally. Verified with no daemon: exit **1** and the exact message `Error: daemon not running — start it with: tldr daemon start  (or run tldr importers --oneshot for a one-off local compute)`. The old "auto-routes through the daemon when running … falls back to direct-compute otherwise" framing is **corrected throughout below**.
+2. **New global flag `--oneshot` (alias `--local`).** Now shown in `importers --help`: "Compute locally in-process instead of routing through the daemon. … `--oneshot` is the ONLY sanctioned way to run a one-off local compute without a daemon." This is the deliberate replacement for the removed silent fallback. Verified: `tldr --oneshot importers std <path>` returns normal `{ module, importers, total }` JSON, exit 0.
+3. **Source symbol renamed `try_daemon_route` → `DaemonRoute`.** The daemon-routing entry point cited in the old probe history was converted as part of ADR-10; citations are updated inline below where the conversion is confirmed (the `params_with_module` "no lang" behavior itself is unchanged — `--lang` is still not forwarded over the daemon route).
+4. **Probe-history caveat.** The cold/warm probes (P16/P17/P19/P21 etc.) were captured under the pre-ADR-10 silent-fallback model. Their *data* (importer counts, schema, the mixed-language P19 miss) still holds, but invoking the old "cold direct-compute" path now requires `--oneshot` (or a started daemon). Probe rows are annotated, not deleted.
 
 ---
 
@@ -59,6 +73,13 @@ Options:
   -v, --verbose
           Enable verbose/debug output
 
+      --oneshot
+          Compute locally in-process instead of routing through the daemon.
+
+          ADR-10 (no silent fallback): daemon-capable commands require a running daemon by default and fail loudly when it is absent. `--oneshot` is the ONLY sanctioned way to run a one-off local compute without a daemon.
+
+          [aliases: --local]
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -92,6 +113,7 @@ Options:
 Exit code is **0** — "no importers" is a successful empty result, not an error.
 
 **Error shapes (all stderr):**
+- **No daemon (ADR-10, corrected 2026-06-30):** `Error: daemon not running — start it with: tldr daemon start  (or run tldr importers --oneshot for a one-off local compute)` → exit **1**. This is now the DEFAULT outcome when no daemon is running; pass `--oneshot`/`--local` (or start a daemon) to compute. Replaces the old silent direct-compute fallback.
 - Missing MODULE: clap-style `"error: the following required arguments were not provided: <MODULE> …"` → exit **2**
 - Path not found: `"Error: Path not found: /no/such/dir"` → exit **1** (uses `anyhow::bail!`, NOT a typed FileNotFound — so NO exit 5 like `definition`/`explain`)
 - Format reject: `"Error: --format sarif not supported by importers. Use --format json. SARIF is only emitted by: vuln, clones."` → exit **1**
@@ -212,7 +234,7 @@ Reveals: `apply_limit` truncates the `importers` Vec but never touches `report.t
 
 **Daemon route ignores --lang:**
 ```rust
-// importers.rs:49-57
+// importers.rs:49-57 (probe-history snippet, pre-ADR-10)
 if let Some(mut result) = try_daemon_route::<ImportersReport>(
     &self.path,
     "importers",
@@ -224,6 +246,8 @@ if let Some(mut result) = try_daemon_route::<ImportersReport>(
 }
 ```
 And `params_with_module` (`daemon_router.rs:216-223`) emits only `module` and `path` — no `language` key. **The daemon route is language-agnostic from the CLI's perspective.**
+
+> **Corrected 2026-06-30 (ADR-10):** the routing symbol was renamed `try_daemon_route` → `DaemonRoute`, and the `if let Some(...) { ... } else { /* silent local */ }` shape no longer silently falls through to local compute. When no daemon is reachable the command now errors (exit 1) unless `--oneshot`/`--local` is given. The `params_with_module` "no lang" detail is **unchanged** — `--lang` is still not forwarded over the daemon route, so the disambiguation caveat below still applies; force the language-aware code path with `--oneshot -l <lang>`.
 
 **Format validation:** confirmed at `crates/tldr-cli/src/output.rs:113-163` — `importers` is in neither `SARIF_SUPPORTED` nor `DOT_SUPPORTED`.
 
@@ -239,8 +263,8 @@ Same bidirectional rule extends to Scala/Kotlin/Java (per `language-specific-bug
 
 ## Architectural Deep Dive
 
-- **Under the hood:** Two-stage pipeline. (1) `get_file_tree` walks PATH filtering by `Language::extensions()`; (2) for each file, `get_imports` parses via tree-sitter to produce `Vec<ImportInfo>`, and `module_matches` applies language-specific module-matching rules. The daemon caches a `module → importing files` index per language; cold-path direct-compute rebuilds this on every call.
-- **Performance:** Cold ~1s on Stock-Monitor `backend/` (~56 Python files); warm sub-100ms because the daemon serves from cache. The "auto-route through daemon for ~35x speedup" claim in the source docstring (`importers.rs:4`) is in the ballpark for repeated queries on warm caches.
+- **Under the hood:** Two-stage pipeline. (1) `get_file_tree` walks PATH filtering by `Language::extensions()`; (2) for each file, `get_imports` parses via tree-sitter to produce `Vec<ImportInfo>`, and `module_matches` applies language-specific module-matching rules. The daemon caches a `module → importing files` index per language; the `--oneshot` local path rebuilds this on every call.
+- **Performance:** `--oneshot` local compute ~1s on Stock-Monitor `backend/` (~56 Python files); daemon-served sub-100ms because it serves from cache. **Corrected 2026-06-30:** the source docstring's "auto-route through daemon for ~35x speedup" is now the *default and required* path (ADR-10), not an opportunistic optimization — without a daemon the command errors unless `--oneshot` is passed.
 - **LLM cognitive load:** Replaces `grep -rn 'from X' .` for finding consumers of a module. Returns structured JSON with line numbers + the verbatim import statement, so an agent can directly cite call sites without re-reading files. Schema is small (3 keys), feeds easily into follow-on tools like `tldr explain` on the importing files.
 
 ---
@@ -253,8 +277,9 @@ Same bidirectional rule extends to Scala/Kotlin/Java (per `language-specific-bug
   - Over `tldr deps`: `deps` gives a directional dependency graph between files/modules; `importers` is reverse single-module lookup.
   - Over `tldr references`: `references` finds usages of a SYMBOL; `importers` finds usages of a MODULE (a coarser unit).
 - **Prerequisites (composition):**
-  - When the project root has mixed languages, pass explicit `-l <lang>` or scope PATH to a single-language subdirectory — auto-detect on a mixed root silently picks wrong (P19).
-  - For warm/cached results, run `tldr daemon start --project <ROOT> && tldr warm <ROOT>` first.
+  - **ADR-10 (2026-06-30):** a daemon must be running, OR pass `--oneshot`/`--local`, or the command errors (exit 1, "daemon not running"). There is no silent local fallback.
+  - When the project root has mixed languages, pass explicit `-l <lang>` or scope PATH to a single-language subdirectory — auto-detect on a mixed root silently picks wrong (P19). Note `-l` is only honored on the `--oneshot` local path, not over the daemon route.
+  - For daemon-served results, run `tldr daemon start --project <ROOT> && tldr warm <ROOT>` first.
   - The MODULE argument should match the import-site syntax: Python uses dotted paths (`backend.providers.base`), TS/JS uses module specifiers (`react`, `./utils`), Go uses package paths.
 
 ---
@@ -262,11 +287,12 @@ Same bidirectional rule extends to Scala/Kotlin/Java (per `language-specific-bug
 ## Agent Synthesis
 
 > **How to use `tldr importers`:**
-> Reverse module-lookup. `tldr importers <MODULE> [PATH]` finds every file in PATH that imports MODULE. Default PATH is `.`; default `--limit` is 50; `--limit 0` is unlimited. Default format is JSON; text format adds a bold header line. Exit codes: 0 ok (including empty-importers result), 1 path-not-found / format-reject (note: NOT exit 5 like other commands — uses anyhow::bail!), 2 missing MODULE / bad `--lang`. Auto-routes through the daemon when running for ~35x speedup on repeat queries; falls back to direct-compute otherwise.
+> Reverse module-lookup. `tldr importers <MODULE> [PATH]` finds every file in PATH that imports MODULE. Default PATH is `.`; default `--limit` is 50; `--limit 0` is unlimited. Default format is JSON; text format adds a bold header line. Exit codes: 0 ok (including empty-importers result), 1 no-daemon (ADR-10) / path-not-found / format-reject (note: path-not-found is NOT exit 5 like other commands — uses anyhow::bail!), 2 missing MODULE / bad `--lang`. **ADR-10 (corrected 2026-06-30): daemon-capable — requires a running daemon and fails loudly when absent; pass `--oneshot`/`--local` for a one-off local compute. No silent direct-compute fallback.** Daemon-served queries are ~35x faster on repeat lookups.
 >
 > **Crucial Rules:**
+> - **ADR-10 no silent fallback (corrected 2026-06-30).** `importers` is daemon-capable: with no daemon running it exits **1** with `Error: daemon not running — start it with: tldr daemon start  (or run tldr importers --oneshot for a one-off local compute)`. Either start a daemon or pass `--oneshot` (alias `--local`). The pre-2026-06-27 "it transparently falls back to local compute" behavior is GONE.
 > - **Language auto-detect from a mixed-language project root silently picks wrong.** `Language::from_directory(".")` on Stock-Monitor (Python + TypeScript) selects a non-Python language and returns 0 importers for a Python module. The `unwrap_or(Language::Python)` fallback (`importers.rs:60-62`) fires ONLY when `from_directory` returns None, not when it picks wrong. **Fix:** pass `-l python` explicitly OR scope PATH to a single-language subdirectory (P19 vs P20/P21).
-> - **`-l <LANG>` is ignored by the daemon route.** `params_with_module` (`daemon_router.rs:216-223`) does not forward the lang flag. To force the language-aware code path: stop the daemon (`tldr daemon stop`) and supply `-l` to the cold path. The daemon path uses its own per-language index regardless of CLI flag.
+> - **`-l <LANG>` is ignored by the daemon route.** `params_with_module` (`daemon_router.rs:216-223`) does not forward the lang flag. To force the language-aware code path under ADR-10: run `tldr --oneshot importers <MODULE> <PATH> -l <lang>` (the local in-process compute honors `-l`). The daemon path uses its own per-language index regardless of CLI flag. (Corrected 2026-06-30: the old advice "stop the daemon to reach the cold direct-compute path" is superseded — use `--oneshot` instead of stopping the daemon.)
 > - **Path-not-found exit code is 1, NOT 5.** Cross-command divergence — `tldr definition` and `tldr explain` use typed `FileNotFound→5`, but `importers` uses `anyhow::bail!` (`importers.rs:45`) which collapses to 1.
 > - **`--limit` preserves `total`.** With `--limit 1`, `importers` has one entry but `total` shows the unfiltered count (P09: `total: 21`, `importers.length: 1`). Compare `importers.length` to `total` to detect truncation. Default `--limit 50` may silently truncate widely-imported modules; use `--limit 0` for complete enumeration.
 > - **MODULE matching is bidirectional for Python (and Scala/Kotlin/Java).** Query `backend.providers.base` matches `backend.providers.base.utils` (descendant) AND a `backend` import in a file (ancestor) — see `module_matches` (`tldr-core/src/analysis/importers.rs:112-131`). A deep dotted-path query may surface surprising matches at upper levels of the import tree.
@@ -275,4 +301,4 @@ Same bidirectional rule extends to Scala/Kotlin/Java (per `language-specific-bug
 >
 > **Command:** `tldr importers <MODULE> [PATH]`
 >
-> **With common flags:** `tldr importers <MODULE> <PATH> -l <lang> --limit 0 -f compact` (use when you need a complete, language-specific count for downstream tooling on a mixed-language project).
+> **With common flags:** `tldr --oneshot importers <MODULE> <PATH> -l <lang> --limit 0 -f compact` (use when you need a complete, language-specific count for downstream tooling on a mixed-language project, without a daemon). With a daemon running, drop `--oneshot` (but note `-l` is then ignored — see the daemon-route rule above).

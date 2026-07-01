@@ -1,19 +1,26 @@
-<!-- BEGIN TLDR-AGENT-SKILLS hash:4d8951d0 -->
+<!-- BEGIN TLDR-AGENT-SKILLS hash:303bbc5f -->
 ## tldr-code — Code Exploration Rules
 
 This project has **tldr-code** installed. Agents MUST use `tldr` commands and `tldr-*` skills for all codebase exploration — not shell tools.
 
-### Rule: the supervisor daemon is NOT your responsibility
+### Rule: daemon-capable commands need a running daemon (ADR-10)
 
-A separate supervisor (`tldr-cli-demon`) manages the daemon lifecycle — start, warm, and embed are all automatic. **Do NOT start, stop, warm, or embed from skills or agent sessions.** If the daemon is not running, the project has not been registered with the supervisor. Tell the user:
-
-> "The tldr daemon is not running for this project. Register it with the supervisor: `cd <project-root> && tldr-ctl init`"
-
-To **check** whether the daemon is running (read-only, always safe):
+Most analysis commands route through a background daemon under **ADR-10 "no silent fallback"**: with no daemon they FAIL LOUDLY (e.g. `Error: daemon not running — start it with: tldr daemon start`) instead of silently computing locally. Once per session, check whether one is available (read-only, always safe):
 
 ```bash
 tldr daemon status -p "$(pwd)"
 ```
+
+Then:
+
+- **A daemon is running** — or a supervisor (e.g. `tldr-ctl`) keeps one alive for this project — → do nothing; just run your commands, they route through it automatically.
+- **No daemon is running** → either start one for the session:
+  ```bash
+  tldr daemon start -p "$(pwd)"
+  ```
+  or add the global `--oneshot` (alias `--local`) flag for a single one-off local run, e.g. `tldr --oneshot structure .`.
+
+Prefer a persistent daemon for multi-command sessions (it caches across calls); use `--oneshot` for isolated one-offs. Don't warm or embed by hand — the structural cache builds on demand and the vector index is managed for you (by the daemon, or a supervisor if present).
 
 ### Rule: do NOT use shell tools for code exploration
 
@@ -47,17 +54,17 @@ When the user's request matches any of these intents, load the corresponding ski
 
 ### Rule: understand the three performance worlds before choosing a command
 
-tldr-code has three independent performance worlds. The supervisor daemon manages caches for Worlds 1 and 3 automatically:
+tldr-code has three independent performance worlds. Their caches are held by the daemon (and kept warm by a supervisor such as `tldr-ctl` if one is running):
 
-| World | Commands | Cache | Managed by |
+| World | Commands | Cache | Notes |
 |-------|----------|-------|------------|
-| **Graph traversal (Salsa)** | `calls`, `dead`, `hubs`, `impact`, `whatbreaks`, `slice`, `tree`, `structure` | Salsa cache (`tldr warm`) | Supervisor — auto-warms on file changes |
-| **BM25 text search** | `search` | None — rescans all files at query time | N/A — scales with file count |
-| **Vector semantic search** | `semantic`, `similar` | Vector index (`tldr embed`) | Supervisor — periodic embed refresh |
+| **Graph traversal (Salsa)** | `calls`, `dead`, `hubs`, `impact`, `whatbreaks`, `slice`, `tree`, `structure` | Salsa cache | Daemon builds it on demand; `tldr warm` can pre-populate it. A supervisor may keep it warm. |
+| **BM25 text search** | `search` | None — rescans all files at query time | Scales with file count; computes locally. |
+| **Vector semantic search** | `semantic`, `similar` | Vector index (built via `tldr embed`) | Daemon-served ("one warm path"): with no daemon, `semantic` errors instead of building inline. |
 
-**Warm health check**: `tldr dead .` — if this returns fast (25ms on a small project, ~1s on a large one), the Salsa cache is live. Do NOT use `tldr search` as a warm health check — it bypasses Salsa entirely.
+**Warm health check**: once a daemon is up, `tldr dead .` returning fast (25ms on a small project, ~1s on a large one) means the Salsa cache is live. Do NOT use `tldr search` as a warm health check — it bypasses Salsa entirely.
 
-**If `search` is slow** (e.g. ~5s on a 171-file repo), the fix is to scope to a subdirectory — warm will not help. If `semantic` is slow and the project is registered with the supervisor, the embed cache may still be building — check `tldr-ctl status`.
+**If `search` is slow** (e.g. ~5s on a 171-file repo), scope to a subdirectory — warming won't help. **If `semantic` errors or returns nothing**, ensure a daemon is running (`tldr daemon start -p "$(pwd)"`) and its vector index has warmed — a supervisor (`tldr-ctl status`) may still be building it.
 
 ### Allowed exceptions
 

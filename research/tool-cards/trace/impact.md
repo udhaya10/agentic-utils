@@ -11,6 +11,7 @@
 - Function-not-found errors include "Did you mean:" suggestions (exit 20) — agents can parse and retry
 - `-f dot` emits a real reverse Graphviz graph (`rankdir=RL`); pipe to `dot -Tpng` for a picture
 - Auto-recovers cross-file edges the AST builder misses via a references-enrichment fallback
+- Unlike most analysis commands, `impact` still runs WITHOUT a daemon (it was not converted to ADR-10 require-daemon) — `--oneshot` is optional for it
 
 **When to use**
 - About to change a function's signature, return type, or delete it

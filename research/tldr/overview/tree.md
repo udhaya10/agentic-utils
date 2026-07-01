@@ -1,19 +1,37 @@
 # Command: `tldr tree`
 
+> ⚠️ **Maintainer-facing internals — do not propagate.** The file and folder locations in this dossier (e.g. `crates/…`, `~/.tldr/…`, on-disk cache and state paths) — together with source-line citations and internal symbol names — exist here only to keep the dossier reproducible and auditable. **They must NOT appear in any other file.** No `SKILL.md`, tool card, `AGENTS.md`, or runbook may reference a file path, source line, or internal symbol taken from this dossier. Those files address `tldr` only through its CLI surface: subcommands, flags, output schema, exit codes, and recovery hints.
+
 ## Environment Pin
 
 | Field | Value |
 |---|---|
 | `tldr --version` | 0.4.0 |
 | Build features | `semantic` (verified via runtime probe on 2026-05-21) |
-| Target repo | Stock-Monitor @ commit `e601869` |
-| Upstream `tldr-code` pinned to | `6c4011a` (release v0.4.0, 2026-05-11) |
-| Daemon state at probe time | warm (project = Stock-Monitor) |
+| Target repo | Stock-Monitor @ commit `e601869` (original audit); tldr-code (self) @ `8e545bc` (2026-06-30 re-audit) |
+| Upstream `tldr-code` pinned to | `8e545bc` (2026-06-28, v0.4.0) — *was `6c4011a` (release v0.4.0, 2026-05-11) at original audit* |
+| Daemon state at probe time | none running (re-audit probes use `--oneshot`; original audit was warm against Stock-Monitor) |
+| Routing model | **ADR-10 no-silent-fallback** — `tree` is daemon-capable: it requires a running daemon and fails loudly when absent; `--oneshot` (alias `--local`) is the only sanctioned local path |
 | OS | darwin 25.2.0 |
-| Probe date | 2026-05-22 |
+| Probe date | 2026-06-30 (re-audit); original audit 2026-05-22 |
 
 Re-run all evidence via [`tree.probes/probe.sh`](./tree.probes/probe.sh).
 See also: [agent-oriented tool card](../../tool-cards/overview/tree.md).
+
+---
+
+## Re-audit 2026-06-30 — what changed since the 2026-05-22 audit
+
+The original audit predated tldr-code's daemon overhaul and described a "silent auto-fallback" model that no longer exists. Concrete deltas for `tldr tree`:
+
+1. **ADR-10 "no silent fallback" applies to `tree` (2026-06-27, `TLDR-7pp.1.5`).** `tree` is a daemon-capable command, so with **no daemon running it now FAILS LOUDLY** instead of falling through to local compute. Verified exact error (exit **1**):
+   `Error: daemon not running — start it with: tldr daemon start  (or run tldr tree --oneshot for a one-off local compute)`.
+2. **New global flag `--oneshot` (alias `--local`).** This is the ONLY sanctioned way to compute locally without a daemon. Verified: `tldr --oneshot tree <dir>` returns normal `FileTree` JSON (exit 0). It appears in `tldr tree --help` with the ADR-10 rationale text.
+3. **Source symbol changed: `try_daemon_route` → ADR-10 DaemonRoute helpers.** `tree.rs` no longer calls `try_daemon_route`; it now routes via `daemon_router::{is_oneshot, route_for_path}` and `into_hit_or_bail("tree")`. The module comment cites `ADR-10 (TLDR-7pp.1.5): daemon is the only serve path; --oneshot is the sole explicit local-compute escape. No silent fallback.`
+4. **Filter timing corrected.** Extension filters are now normalized **once** at the top of `run()` and shared by both paths (source comment: "shared by both paths so the daemon and `--oneshot` results are byte-identical"); `extensions` + `include_hidden` are passed to the daemon route as params. So the old "cached tree silently ignores `--ext`" hazard no longer matches the code. **Verified on the `--oneshot`/local path** (`--ext` honored, exit 0); warm-daemon cache filter behavior is **unverified this re-audit** (starting a daemon is out of scope for these read-safe probes).
+5. **P11 "cold-daemon falls through to direct compute" is now FALSE** — see corrected observation below.
+
+Probe history below is preserved; stale lines are annotated "corrected 2026-06-30:" rather than deleted.
 
 ---
 
@@ -91,8 +109,9 @@ Options:
 **Compact format (P10):** single-line JSON, all whitespace stripped.
 
 **Error shapes:**
-- Bad path (P04): stderr `Error: Path not found: <path>`, exit `2`.
-- Format rejection (P05): stderr `Error: --format sarif not supported by tree. Use --format json. SARIF is only emitted by: vuln, clones.`, exit `1`.
+- **No daemon running (ADR-10, corrected 2026-06-30):** stderr ``Error: daemon not running — start it with: tldr daemon start  (or run tldr tree --oneshot for a one-off local compute)``, exit `1`. This is the DEFAULT outcome with no daemon — `tree` no longer computes silently. Recover by starting a daemon or re-running with `--oneshot`/`--local`.
+- Bad path (P04): stderr `Error: Path not found: <path>`, exit `2`. *(Verified 2026-06-30 under `--oneshot`: exit 2 unchanged.)*
+- Format rejection (P05): stderr `Error: --format sarif not supported by tree. Use --format json. SARIF is only emitted by: vuln, clones.`, exit `1`. *(Verified 2026-06-30 under `--oneshot`: exit 1 unchanged.)*
 
 > **Distinct exit codes** for path errors (2) vs validator errors (1) — useful for agent recovery branching.
 
@@ -114,7 +133,7 @@ Slug convention: `NN-<token>[-<modifier>]`. The audit script globs by ID, so mod
 | P08 | `tldr tree . --ext .py --ext .js` | flag-multi-ext | 0 | [`08-multi-ext.*`](./tree.probes/) |
 | P09 | `tldr tree backend` | flag-no-ext-filter | 0 | [`09-no-ext-filter.*`](./tree.probes/) |
 | P10 | `tldr tree backend --ext .py -f compact` | format-compact | 0 | [`10-format-compact.*`](./tree.probes/) |
-| P11 | `tldr tree backend --ext .py` *(daemon stopped)* | env-cold-daemon | 0 | [`11-cold-daemon.*`](./tree.probes/) |
+| P11 | `tldr tree backend --ext .py` *(daemon stopped)* | env-cold-daemon *(historical; corrected 2026-06-30 → now exit **1** ADR-10 error, see below)* | 0 | [`11-cold-daemon.*`](./tree.probes/) |
 
 ### Observations
 
@@ -128,14 +147,15 @@ Slug convention: `NN-<token>[-<modifier>]`. The audit script globs by ID, so mod
 - **P09 (no `--ext`):** 320 lines vs 298 for `--ext .py` — only ~22 non-Python files included (configs, JSON, markdown). Confirms unfiltered mode is reasonable for small dirs.
 - **P10 (compact, 1 line / 4KB):** All whitespace stripped — the right format for piping into `jq` or stuffing into a single LLM message.
 - **P11 (cold daemon):** Exit 0, 298 lines — identical to P01. **Why:** the daemon status at probe time showed `files: 0`, meaning the daemon's cache had not been populated yet. So both P01 and P11 fell through to the direct-compute fallback. Real cold-vs-warm comparison requires `tldr warm` first; see Architectural Deep Dive.
+  > **corrected 2026-06-30:** This observation is STALE. Under ADR-10 there is no silent fall-through anymore. With **no daemon running**, `tldr tree backend --ext .py` now FAILS with exit `1` and `Error: daemon not running — start it with: tldr daemon start  (or run tldr tree --oneshot for a one-off local compute)`. To compute locally without a daemon you must pass `--oneshot` (verified 2026-06-30: `tldr --oneshot tree <dir>` → exit 0, normal JSON). The "cold daemon → 298 lines via fallback" behavior no longer exists.
 
 ---
 
 ## Source Code Reality
 
-**Target file:** `crates/tldr-cli/src/commands/tree.rs` (pinned to upstream commit `6c4011a`).
+**Target file:** `crates/tldr-cli/src/commands/tree.rs` (pinned to upstream commit `8e545bc`, 2026-06-28 re-audit; *was `6c4011a` at original audit*).
 
-**Argument definition (`tree.rs:18-32`):**
+**Argument definition (`tree.rs`, re-verified 2026-06-30):**
 ```rust
 #[derive(Debug, Args)]
 pub struct TreeArgs {
@@ -152,48 +172,48 @@ pub struct TreeArgs {
     pub include_hidden: bool,
 }
 ```
-Confirms: `path` is optional (defaults to `.`), `extensions` is repeatable (`Vec<String>`), `include_hidden` is a boolean flag.
+Confirms: `path` is optional (defaults to `.`), `extensions` is repeatable (`Vec<String>`), `include_hidden` is a boolean flag. *(Unchanged this re-audit.)*
 
-**Daemon-route shortcut (`tree.rs:36-50`):**
+**ADR-10 DaemonRoute (`tree.rs`, corrected 2026-06-30 — REPLACES the old `try_daemon_route` shortcut):**
 ```rust
-if let Some(tree) =
-    try_daemon_route::<FileTree>(&self.path, "tree", params_with_path(Some(&self.path)))
-{
-    if writer.is_text() {
-        let text = format_file_tree_text(&tree, 0);
-        writer.write_text(&text)?;
-        return Ok(());
+// Normalize extension filters once (leading dot), shared by both paths
+// so the daemon and --oneshot results are byte-identical.
+let ext_vec: Vec<String> = /* normalize: prepend "." if absent */;
+
+// ADR-10 (TLDR-7pp.1.5): daemon is the only serve path; --oneshot is the
+// sole explicit local-compute escape. No silent fallback.
+let tree: FileTree = if is_oneshot() {
+    self.compute_local(&ext_vec)?
+} else {
+    let params = serde_json::json!({
+        "path": self.path,
+        "extensions": ext_vec,
+        "include_hidden": self.include_hidden,
+    });
+    route_for_path::<FileTree>(&self.path, "tree", params).into_hit_or_bail("tree")?
+};
+```
+**What changed vs the original audit:** the old code called `try_daemon_route::<FileTree>(&self.path, "tree", params_with_path(...))` and, on a cache miss / cold daemon, **silently fell through** to a local `get_file_tree`. That symbol is GONE. Routing now goes through `daemon_router::{is_oneshot, route_for_path}`; `into_hit_or_bail("tree")` **errors loudly (exit 1)** when the daemon is absent instead of computing locally. Local compute happens ONLY when `is_oneshot()` is true (i.e. the user passed `--oneshot`/`--local`).
+
+**Hidden constraint — corrected 2026-06-30:** the original audit claimed the daemon returns the cached tree *as-is*, ignoring `--ext`/`--include-hidden`, because filtering happened only on the fallback. That no longer matches the source: filters are normalized **once** and `extensions` + `include_hidden` are passed to `route_for_path` as params, with the explicit comment that "the daemon and `--oneshot` results are byte-identical". **Verified on the `--oneshot`/local path** (`--ext` honored). Whether a *warm daemon* honors these params in its cache is **unverified this re-audit** (daemon start is out of scope for the read-safe probe set).
+
+**Local compute path (`tree.rs::compute_local`, reached ONLY via `--oneshot`):**
+```rust
+fn compute_local(&self, ext_vec: &[String]) -> Result<FileTree> {
+    let extensions: Option<HashSet<String>> = if ext_vec.is_empty() {
+        None
     } else {
-        writer.write(&tree)?;
-        return Ok(());
-    }
+        Some(ext_vec.iter().cloned().collect())
+    };
+    Ok(get_file_tree(
+        &self.path,
+        extensions.as_ref(),
+        !self.include_hidden,
+        Some(&IgnoreSpec::default()),
+    )?)
 }
 ```
-**Hidden constraint:** when the daemon route hits a cached `FileTree`, the cached tree is returned **as-is**. The `extensions` and `include_hidden` flags are *not re-applied to the cached output*. Filtering occurs only in the fallback compute path below. This means a warmed daemon plus `--ext` may return more files than expected if the cache was warmed without filters. In Stock-Monitor probes we did not observe this because the daemon's cache was empty (`files: 0`).
-
-**Fallback compute path (`tree.rs:53-79`):**
-```rust
-let extensions: Option<HashSet<String>> = if self.extensions.is_empty() {
-    None
-} else {
-    Some(
-        self.extensions
-            .iter()
-            .map(|s| {
-                if s.starts_with('.') { s.clone() } else { format!(".{}", s) }
-            })
-            .collect(),
-    )
-};
-
-let tree = get_file_tree(
-    &self.path,
-    extensions.as_ref(),
-    !self.include_hidden,
-    Some(&IgnoreSpec::default()),
-)?;
-```
-Reveals: extensions are normalized (auto-prepended `.`); the `IgnoreSpec::default()` parses the project's `.gitignore`; `include_hidden` inverts to `exclude_hidden` for the underlying call.
+Reveals: the `IgnoreSpec::default()` parses the project's `.gitignore`; `include_hidden` inverts to `exclude_hidden` for the underlying call. *(Note: this is no longer a "fallback" — it is the explicit `--oneshot` branch.)*
 
 **Format validator** (`crates/tldr-cli/src/output.rs::validate_format_for_command`):
 ```rust
@@ -202,12 +222,14 @@ const DOT_SUPPORTED: &[&str] = &["clones", "deps", "calls", "impact", "hubs", "i
 ```
 Confirms exactly what P05 captured: `tree` is in neither list, so `-f sarif` and `-f dot` are rejected with exit 1.
 
-**Module-level comment (`tree.rs:1-4`):**
+**Module-level comment (`tree.rs:1-4`, re-read 2026-06-30 — unchanged in source):**
 ```rust
 //! Tree command - Show file tree
+//!
+//! Displays the file tree structure of a directory.
 //! Auto-routes through daemon when available for ~35x speedup.
 ```
-Source-stated performance claim: ~35x speedup when daemon cache is hit. Unverified in our probes because the daemon cache was empty at probe time.
+**corrected 2026-06-30:** this module doc-comment was NOT updated for ADR-10 and is now itself misleading — "auto-routes ... when available" implies best-effort fallback, but the *actual* routing code (the inline comment at the `run()` call site) states `ADR-10 (TLDR-7pp.1.5): daemon is the only serve path; --oneshot is the sole explicit local-compute escape. No silent fallback.` Behaviorally: without a daemon the command errors (exit 1) unless `--oneshot` is passed. The ~35x speedup figure was unverified at the original audit (daemon cache empty) and is **unverified this re-audit** (daemon start out of scope for the read-safe probe set).
 
 ---
 

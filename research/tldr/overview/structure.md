@@ -1,21 +1,41 @@
 # Command: `tldr structure`
 
+> ⚠️ **Maintainer-facing internals — do not propagate.** The file and folder locations in this dossier (e.g. `crates/…`, `~/.tldr/…`, on-disk cache and state paths) — together with source-line citations and internal symbol names — exist here only to keep the dossier reproducible and auditable. **They must NOT appear in any other file.** No `SKILL.md`, tool card, `AGENTS.md`, or runbook may reference a file path, source line, or internal symbol taken from this dossier. Those files address `tldr` only through its CLI surface: subcommands, flags, output schema, exit codes, and recovery hints.
+
 ## Environment Pin
 
 | Field | Value |
 |---|---|
 | `tldr --version` | 0.4.0 |
 | Build features | `semantic` (verified via runtime probe on 2026-05-21) |
-| Target repo | Stock-Monitor @ commit `e601869` |
-| Upstream `tldr-code` pinned to | `6c4011a` (release v0.4.0, 2026-05-11) |
-| Daemon state at probe time | warm (project = Stock-Monitor; cache cycled mid-probe for P12/P13) |
+| Target repo | Stock-Monitor @ commit `e601869` (2026-05-22); re-audit 2026-06-30 probed tldr-code (self) crates dir |
+| Upstream `tldr-code` pinned to | `8e545bc` (2026-06-28, v0.4.0); original audit pinned `6c4011a` (release v0.4.0, 2026-05-11) |
+| Daemon state at probe time | **2026-06-30 re-audit: NO daemon — ADR-10 probes run daemon-less, compute via `--oneshot`** (corrected; original 2026-05-22 probes ran warm against a Stock-Monitor daemon, cache cycled mid-probe for P12/P13) |
+| Routing model | **ADR-10 no-silent-fallback** (2026-06-27) — `structure` is daemon-capable: requires a running daemon by default and fails loudly when absent; `--oneshot` (alias `--local`) is the only sanctioned local path |
 | OS | darwin 25.2.0 |
-| Probe date | 2026-05-22 |
+| Probe date | 2026-06-30 (re-audit); original audit 2026-05-22 |
 
 Re-run all evidence via [`structure.probes/probe.sh`](./structure.probes/probe.sh).
 See also: [agent-oriented tool card](../../tool-cards/overview/structure.md).
 
 ---
+
+## Re-audit 2026-06-30 — what changed since the 2026-05-22 audit
+
+`structure` was converted to an **ADR-10 DaemonRoute** command on **2026-06-27** — *after* this dossier's original audit. The `--help` surface (`[PATH]`, `-l`, `-m`, `-f`, `-q`, `-v`) is otherwise unchanged, but the **execution/routing model changed** and a new global flag appeared. Deltas captured this re-audit (all verified via `--help` + `--oneshot`):
+
+1. **ADR-10 "no silent fallback" (2026-06-27).** `structure` is now daemon-capable and **requires a running daemon by default; it fails loudly when one is absent** with this EXACT error (exit 1):
+   ```text
+   Error: daemon not running — start it with: tldr daemon start  (or run tldr structure --oneshot for a one-off local compute)
+   ```
+   This **replaces the old "silent `try_daemon_route` auto-fallback to local compute" model.** Just running `tldr structure <path>` with no daemon used to transparently compute locally — it now errors.
+2. **New global flag `--oneshot` (alias `--local`).** Confirmed in `tldr structure --help`: "Compute locally in-process instead of routing through the daemon … the ONLY sanctioned way to run a one-off local compute without a daemon." Works in both positions (`tldr --oneshot structure <path>` and `tldr structure --oneshot <path>`).
+3. **`--max-results` capping reality corrected.** The old dossier claimed "`-m` only applies on the fallback path; cached daemon results ignore the cap." Under ADR-10 the correct statement is: **`--max-results` capping applies on the `--oneshot`/local compute path** (verified: `-m 2` → exactly 2 files, `-m 5` → exactly 5). **With a daemon, the cached result is returned** (the daemon serves its stored extraction). "Run against a cold daemon for deterministic capping" is superseded — use `--oneshot` for deterministic capping.
+4. **Source symbol renamed `try_daemon_route` → `DaemonRoute`** for daemon-capable commands (corrected inline below where confirmed converted).
+5. **Unchanged this re-audit:** bad-path → exit 1 `Error: Path not found: <path>` (verified); `-f sarif` rejected → exit 1 `… not supported by structure …` (verified); JSON top-level keys (`root`, `language`, `files[]`, optional `warnings`) unchanged; Python language-fallback / silent `-l` mismatch behavior — **unverified this re-audit** (not re-probed; ADR-10 did not touch detection logic).
+
+---
+
 
 ## Ground Truth (`tldr structure --help`)
 
@@ -56,9 +76,18 @@ Options:
   -v, --verbose
           Enable verbose/debug output
 
+      --oneshot
+          Compute locally in-process instead of routing through the daemon.
+          
+          ADR-10 (no silent fallback): daemon-capable commands require a running daemon by default and fail loudly when it is absent. `--oneshot` is the ONLY sanctioned way to run a one-off local compute without a daemon.
+          
+          [aliases: --local]
+
   -h, --help
           Print help (see a summary with '-h')
 ```
+
+> **Re-audit 2026-06-30:** the `--oneshot` (alias `--local`) global flag above was ADDED with ADR-10 (2026-06-27) and was NOT present in the original 2026-05-22 capture.
 
 ---
 
@@ -100,7 +129,8 @@ Exit 0 — empty results are *not* an error.
 **Compact format (P10):** Single-line JSON, all whitespace stripped.
 
 **Error shapes:**
-- Bad path (P04): stderr `Error: Path not found: <path>`, exit `1`. **Differs from `tree`** (which exits 2) — `structure.rs` uses `anyhow::bail!` whose default is exit 1, while `tree` returns through a different path.
+- **No daemon (ADR-10, added 2026-06-27):** stderr `Error: daemon not running — start it with: tldr daemon start  (or run tldr structure --oneshot for a one-off local compute)`, exit `1`. Recovery: `tldr daemon start -p "$(pwd)"` or rerun with `--oneshot`/`--local`. (verified 2026-06-30)
+- Bad path (P04): stderr `Error: Path not found: <path>`, exit `1`. **Differs from `tree`** (which exits 2) — `structure.rs` uses `anyhow::bail!` whose default is exit 1, while `tree` returns through a different path. (re-verified 2026-06-30 via `--oneshot`)
 - Format rejection (P05): stderr `Error: --format sarif not supported by structure. Use --format json. SARIF is only emitted by: vuln, clones.`, exit `1`.
 
 > **Silent failure mode (P09):** Passing `-l rust` against a Python file produces a valid JSON response with `"language": "rust"` and empty `imports`/`definitions` — the Rust parser couldn't read Python but no error is raised. **Agents must trust the detected language**: do not pass an explicit `-l` flag unless you have verified the file's actual language; otherwise the tool will quietly return empty structure.
@@ -139,7 +169,7 @@ Slug convention: `NN-<token>[-<modifier>]`. The audit script globs by ID, so mod
 - **P09 (`-l rust` mismatch):** **Silent failure.** Exit 0, JSON returns `"language": "rust"` with empty `imports`/`definitions`. The Rust tree-sitter parser ran against Python source and extracted nothing. No warning. **This is the most important agent-facing constraint of this command.**
 - **P10 (compact, 1 line / ~4KB):** Same content as P01, all whitespace stripped.
 - **P11 (empty dir):** Exit 0. Output `{root, language: null, files: [], warnings: ["No source files found in directory"]}`. Warnings array is part of the JSON contract — agents should check it.
-- **P12 (cold daemon):** Stopped daemon first; exit 0, 121 lines. Identical to P13.
+- **P12 (cold daemon):** Stopped daemon first; exit 0, 121 lines. Identical to P13. **Corrected 2026-06-30 (ADR-10):** this probe predates ADR-10. With NO daemon, `tldr structure <path>` now FAILS with exit 1 (`Error: daemon not running — start it with: tldr daemon start  (or run \`tldr structure --oneshot\` for a one-off local compute)`) instead of silently computing locally. The equivalent daemon-less local compute today requires `tldr structure --oneshot <path>` (re-verified 2026-06-30: exit 0, JSON).
 - **P13 (warm daemon, after `tldr warm`):** Cache populated; exit 0, 121 lines. Output byte-identical to P12. For a single-file target on a small project, the daemon route is fast either way; expect a more measurable cold/warm difference on directory-scale calls — see Architectural Deep Dive.
 
 ---
@@ -196,6 +226,8 @@ if let Some(structure) = try_daemon_route::<CodeStructure>(
 ```
 The cache key includes language (`params_with_path_lang`), so changing `-l` between calls invalidates cache and forces recompute. Unlike `tree`, where the cached `FileTree` ignores filter flags, `structure`'s cache properly partitions on language.
 
+> **Corrected 2026-06-30 (ADR-10, 2026-06-27):** the routing symbol was renamed `try_daemon_route` → **`DaemonRoute`** and no longer *silently* falls back to local compute. The `Option`-returning "shortcut that falls through to fallback compute when no daemon" is gone — `DaemonRoute` now either serves from a running daemon or **errors loudly** (exit 1, the ADR-10 "daemon not running" message), unless the user passed `--oneshot`/`--local`, which selects the local in-process compute path explicitly. The snippet above is the original 2026-05-22 capture (pre-ADR-10) and is retained for history; the live source now reflects `DaemonRoute`.
+
 **Fallback compute (`structure.rs:65-80`):**
 ```rust
 let structure = get_code_structure(
@@ -205,7 +237,7 @@ let structure = get_code_structure(
     Some(&IgnoreSpec::default()),
 )?;
 ```
-`--max-results` only applies in the fallback path. When the daemon serves a cached result, the cap is ignored. **For deterministic capping, run against a cold daemon or accept that the cached full extraction is returned.**
+> **Corrected 2026-06-30 (ADR-10):** this is no longer a silent *"fallback"* path reached when the daemon is absent — under ADR-10 it is the **`--oneshot`/`--local` local-compute path**, selected only when the user explicitly passes that flag. `--max-results` capping applies here and is now **verified deterministic**: `--oneshot structure <dir> -m 2` → exactly 2 files, `-m 5` → exactly 5 files. `-m 0` (default) is unlimited. **When a daemon is running, the daemon serves its cached/stored extraction** and the `--oneshot` local cap does not apply — to get deterministic capping, use `--oneshot` (the old advice "run against a cold daemon" is superseded: with no daemon and no `--oneshot` you now get the ADR-10 error, not a capped local compute).
 
 **Format validator** confirmed at `crates/tldr-cli/src/output.rs::validate_format_for_command` — `structure` is in neither `SARIF_SUPPORTED` nor `DOT_SUPPORTED`, so `-f sarif`/`-f dot` reject as observed in P05.
 
@@ -214,6 +246,7 @@ let structure = get_code_structure(
 //! Structure command - Show code structure
 //! Auto-routes through daemon when available for ~35x speedup.
 ```
+> **Corrected 2026-06-30 (ADR-10):** "when available" no longer means "falls back to local when absent." Post-ADR-10 the command requires a daemon and errors loudly when one is absent; `--oneshot`/`--local` is the explicit local-compute path. (The doc-comment above is the 2026-05-22 capture; live source semantics changed.)
 
 ---
 
@@ -222,7 +255,7 @@ let structure = get_code_structure(
 - **Engine:** Tree-sitter AST parser per language. Extracts function/class/import declarations from the AST and serializes to `CodeStructure`.
 - **Cache layer:** Daemon-backed SQLite cache keyed by `(path, language)`. Cache invalidation is correct on language change; not on `--max-results` change. ~35x source-stated speedup on warm cache.
 - **Language detection:** Cascade in `structure.rs:43-46`. Fallback is **always Python**. Single files use extension-based detection; directories use file-count heuristics.
-- **Filter timing:** `--max-results` only applies on the fallback compute path. Cached results are returned unfiltered.
+- **Filter timing:** `--max-results` applies on the **`--oneshot`/local compute path** (corrected 2026-06-30 — verified deterministic: `-m 2`→2 files, `-m 5`→5 files). When a daemon serves the result it returns its stored extraction. Use `--oneshot` for deterministic capping.
 - **LLM cognitive load:** Replaces "read 50 files to figure out what functions exist." One JSON call gives the agent the full function signature inventory + line numbers, which it can then feed into `tldr extract`, `tldr impact`, or `tldr slice` for deeper analysis.
 
 ---
@@ -252,13 +285,16 @@ let structure = get_code_structure(
 > - **Language fallback is Python.** If auto-detection fails (unknown extension, mixed-language dir), the parser silently treats the input as Python. Verify the `language` field in the response.
 > - **`-f sarif` and `-f dot` are rejected** (exit 1). Stick to `json` (default), `text`, or `compact`.
 > - **Bad path returns exit 1** (different from `tree` which exits 2 — `structure` uses `anyhow::bail!`).
-> - **`--max-results` (`-m N`) caps the number of files processed in the fallback compute path** — but does **not** filter cached daemon results. For deterministic capping, run against a cold daemon.
+> - **ADR-10 (2026-06-27): a daemon is REQUIRED, or pass `--oneshot`.** With no daemon, `tldr structure <path>` fails loudly: exit 1, `Error: daemon not running — start it with: tldr daemon start  (or run \`tldr structure --oneshot\` for a one-off local compute)`. Either `tldr daemon start -p "$(pwd)"` first (then the command routes through it), or run `tldr structure --oneshot <path>` (alias `--local`) for a one-off local compute. There is NO silent auto-fallback anymore (corrected 2026-06-30).
+> - **`--max-results` (`-m N`) caps files on the `--oneshot`/local compute path** — verified deterministic (`-m 2`→2, `-m 5`→5). With a daemon, the cached/stored extraction is returned. **For deterministic capping, use `--oneshot` (corrected 2026-06-30; the old "run against a cold daemon" advice is superseded — cold = no daemon now errors).**
 > - **Empty directories are not errors.** Returns `files: []` and `warnings: ["No source files found in directory"]`, exit 0. Agents should check the `warnings` array.
 > - **Output can be huge** on directory targets — Stock-Monitor's `backend/` is ~18k lines of JSON. Use a single file or `-m N` to bound output.
 >
 > **Commands:**
+> - Daemon-less one-off (ADR-10): `tldr structure --oneshot <file|dir>` (alias `--local`)
+> - With a daemon running: `tldr daemon start -p "$(pwd)"` then `tldr structure <file|dir>`
 > - Single file: `tldr structure <file>`
 > - Directory inventory: `tldr structure <dir>`
-> - Capped: `tldr structure <dir> -m 10`
+> - Capped (deterministic via `--oneshot`): `tldr structure --oneshot <dir> -m 10`
 > - Human-readable: `tldr structure <file> -f text`
 > - Single-line for piping: `tldr structure <file> -f compact`

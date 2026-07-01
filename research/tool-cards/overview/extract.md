@@ -6,6 +6,8 @@
 
 **Pitch**: Full structural dump of a single file — every function, class, import, and the intra-file call graph — with line numbers.
 
+**Daemon (ADR-10)**: `tldr extract` requires a running daemon — with none it fails loudly (`Error: daemon not running — start it with: tldr daemon start …`). Start one (`tldr daemon start -p "$(pwd)"`) or pass the global `--oneshot` (alias `--local`) flag for a one-off local run.
+
 **Why reach for it**
 - Replaces reading a 1000-line file just to learn what's defined in it
 - Line numbers in the output unblock downstream tools that demand explicit `<line>` arguments (`slice`, `reaching-defs`)

@@ -109,14 +109,14 @@ Next time any agent runs `tldr-setup-check` in any project, Step 7 will detect t
 | **tldr-trace-data-flow** | "Trace values, definitions, expressions at variable level" | slice, chop, reaching-defs, available, dead-stores |
 | **tldr-change-impact** | "What will break if I change this?" | change-impact, impact, whatbreaks, diff |
 | **tldr-architecture** | "Map the codebase's structure, layers, and coupling" | hubs, coupling, cohesion, clones, deps, temporal, structure |
-| **tldr-runtime** | "Manage tldr's daemon, cache, and environment" | cache, daemon, warm, stats, doctor |
+| **tldr-runtime** | "Diagnose tldr's daemon health, caches, and environment" | cache, daemon status, stats, doctor |
 | **tldr-fix-and-detect** | "Find bugs or apply deterministic fixes" | bugbot, diagnostics, fix-diagnose, fix-check, fix-apply |
 | **tldr-audit-security** | "Audit for vulnerabilities and security issues" | secure, taint, vuln |
 | **tldr-audit-complexity** | "Measure code complexity and size" | cognitive, complexity, halstead, loc |
 | **tldr-audit-smells** | "Find code smells, debt, and refactor priorities" | smells, debt, hotspots, churn, todo, resources, health |
 | **tldr-audit-coverage** | "Assess test coverage and specification quality" | coverage, contracts, invariants, verify, specs |
 | **tldr-audit-api** | "Audit API design, interfaces, and stability" | api-check, interface, inheritance, patterns, surface |
-| **tldr-setup-check** *(meta)* | "Is tldr installed, latest, and well-configured? What is tldr anyway?" | --version, doctor, daemon status, stats, semantic (probe) — diagnoses and orients; refers to tldr-runtime for management |
+| **tldr-setup-check** *(meta)* | "Is tldr installed, latest, and well-configured? What is tldr anyway?" | --version, doctor, daemon status, stats, semantic (probe) — diagnoses and orients; refers to tldr-runtime for daemon/cache diagnostics |
 
 **Total: 64 active CLI commands** mapped into 14 intent-aligned tool-wrapper skills, plus 1 meta-skill (`tldr-setup-check`) for LLM orientation and setup diagnosis = 15 skills total. No router — each skill's description self-routes based on user intent. Run `bash bin/check-versions.sh` to see the corpus state with versions.
 

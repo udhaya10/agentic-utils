@@ -6,6 +6,8 @@
 
 **Pitch**: Packs an entry function plus its transitive callees into one LLM-ready markdown bundle, sized to drop into a prompt.
 
+**Daemon (ADR-10)**: `tldr context` requires a running daemon — with none it fails loudly (`Error: daemon not running — start it with: tldr daemon start …`). Start one (`tldr daemon start -p "$(pwd)"`) or pass the global `--oneshot` (alias `--local`) flag for a one-off local run.
+
 **Why reach for it**
 - Replaces "read the function, then chase every helper it calls" with a single command
 - `-f text` emits markdown via `to_llm_string()` — paste-ready, no post-processing

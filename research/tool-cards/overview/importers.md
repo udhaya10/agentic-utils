@@ -6,6 +6,8 @@
 
 **Pitch**: Reverse module-lookup — finds every file in a path that imports a given module, with the verbatim import line and line number.
 
+**Daemon (ADR-10)**: `tldr importers` requires a running daemon — with none it fails loudly (`Error: daemon not running — start it with: tldr daemon start …`). Start one (`tldr daemon start -p "$(pwd)"`) or pass the global `--oneshot` (alias `--local`) flag for a one-off local run.
+
 **Why reach for it**
 - Answers "who depends on this module?" in one call before a rename, deletion, or refactor
 - Returns structured results with line numbers (unlike `tldr imports`, which lists modules without locations)

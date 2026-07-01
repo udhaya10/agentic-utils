@@ -1,5 +1,7 @@
 # Command: `tldr context`
 
+> ⚠️ **Maintainer-facing internals — do not propagate.** The file and folder locations in this dossier (e.g. `crates/…`, `~/.tldr/…`, on-disk cache and state paths) — together with source-line citations and internal symbol names — exist here only to keep the dossier reproducible and auditable. **They must NOT appear in any other file.** No `SKILL.md`, tool card, `AGENTS.md`, or runbook may reference a file path, source line, or internal symbol taken from this dossier. Those files address `tldr` only through its CLI surface: subcommands, flags, output schema, exit codes, and recovery hints.
+
 ## Environment Pin
 
 | Field | Value |
@@ -7,10 +9,11 @@
 | `tldr --version` | 0.4.0 |
 | Build features | `semantic` |
 | Target repo | Stock-Monitor @ commit `e601869` |
-| Upstream `tldr-code` pinned to | local clone @ `6c4011a` (release v0.4.0) |
-| Daemon state at probe time | mixed (probe.sh cycles cold→warm; P18 cold, P19/P20 warm) |
+| Upstream `tldr-code` pinned to | local clone @ `8e545bc` (2026-06-28, v0.4.0); original audit @ `6c4011a` |
+| Routing model | **ADR-10 no-silent-fallback** — `context` is daemon-capable: it requires a running daemon and fails loudly when absent; `--oneshot` (alias `--local`) is the only sanctioned local path |
+| Daemon state at probe time | mixed (probe.sh cycles cold→warm; P18 cold, P19/P20 warm); re-audit 2026-06-30 ran **daemon-OFF + `--oneshot` only** (read/concurrency-safe) |
 | OS | darwin 25.2.0 |
-| Probe date | 2026-05-22 |
+| Probe date | 2026-06-30 (re-audit); original audit 2026-05-22 |
 
 Re-run all evidence via [`context.probes/probe.sh`](./context.probes/probe.sh).
 See also: [agent-oriented tool card](../../tool-cards/search/context.md).

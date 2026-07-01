@@ -1,20 +1,37 @@
 # Command: `tldr daemon`
 
+> ⚠️ **Maintainer-facing internals — do not propagate.** The file and folder locations in this dossier (e.g. `crates/…`, `~/.tldr/…`, on-disk cache and state paths) — together with source-line citations and internal symbol names — exist here only to keep the dossier reproducible and auditable. **They must NOT appear in any other file.** No `SKILL.md`, tool card, `AGENTS.md`, or runbook may reference a file path, source line, or internal symbol taken from this dossier. Those files address `tldr` only through its CLI surface: subcommands, flags, output schema, exit codes, and recovery hints.
+
 ## Environment Pin
 
 | Field | Value |
 |---|---|
 | `tldr --version` | 0.4.0 |
 | Build features | `semantic` (verified; daemon uses tokio + IPC over Unix socket, non-semantic) |
-| Target repo | Stock-Monitor @ commit `e601869` |
-| Upstream `tldr-code` pinned to | local clone @ `6c4011a` (release v0.4.0) |
+| Target repo | tldr-code (self) @ HEAD |
+| Upstream `tldr-code` pinned to | local clone @ `8e545bc` (2026-06-28, v0.4.0) |
 | Daemon state at probe time | mixed (toggled on/off during probes) |
 | Multi-daemon registry version | v0.3.0 |
+| Routing model | **ADR-10 no-silent-fallback** — daemon-capable commands require a running daemon; `--oneshot` (alias `--local`) is the only sanctioned local path |
 | OS | darwin 25.2.0 |
-| Probe date | 2026-05-22 |
+| Probe date | 2026-06-30 (re-audit); original audit 2026-05-22 |
 
 Re-run all evidence via [`daemon.probes/probe.sh`](./daemon.probes/probe.sh).
 See also: [agent-oriented tool card](../../tool-cards/ops/daemon.md).
+
+---
+
+## Re-audit 2026-06-30 — what changed since the 2026-05-22 audit
+
+The real daemon landed in `tldr-code` on **2026-05-30** (`feat(daemon): add daemon support with registry, IPC, and observability`) — *after* this dossier's original audit — and then changed substantially through 2026-06-28. The subcommand surface (`start/stop/status/list/query/notify`) is unchanged, but the **operating model and `status` schema did change**. Deltas captured this re-audit:
+
+1. **ADR-10 "no silent fallback" (2026-06-27, `TLDR-7pp.1`/`7pp.1.5`).** Daemon-capable commands (`structure`, `calls`, `extract`, `imports`, `importers`, `dead`, `context`, `tree`, …) now **require a running daemon by default and fail loudly when it is absent**. The global **`--oneshot`** flag (alias **`--local`**) is the ONLY sanctioned way to compute locally without a daemon. This replaces the old "silent `try_daemon_route` auto-fallback" mental model — starting the daemon (or passing `--oneshot`) is now a deliberate choice, not an optional optimization.
+2. **`daemon status` schema grew three new top-level fields** (2026-06-04): `liveness`, `semantic_index`, `memory`. See updated Output Shape below.
+3. **Idle-liveness semantics changed** (2026-06-04, `TLDR-3w5`/`d26`): from *client-idle* to **project-presence-idle** — the daemon stays alive while the project shows presence (cli pokes, socket, watcher, internal work) and only arms idle shutdown when all sources go quiet. Surfaced as `liveness.presence_age_secs` + `idle_shutdown_in_secs`.
+4. **`-q` no longer blanks the result** (2026-06-30, `TLDR-3bk`): `daemon status|list` and `cache stats` previously emitted **0 bytes** under `-q`. Now JSON/Compact always emit the payload; `-q` only suppresses human-readable Text. The old P26/Crucial-Rule claim ("`-q` TRULY suppresses output") is **corrected** below.
+5. **In-daemon filesystem watcher** (2026-06-03, `TLDR-ac0.2`) + per-file delta re-index on `notify` (`TLDR-t8f`); semantic served via **one warm path** (2026-06-04, `TLDR-7xz`, breaking) and `embed` refuses standalone work when a daemon owns the store (`876ecd7`).
+
+A separate companion supervisor binary, **`tldr-ctl`** (TypeScript, on `PATH` at `~/.local/bin/tldr-ctl`), can own the daemon lifecycle in some installs. It is OUT OF SCOPE for this dossier — this dossier documents only the `tldr` CLI's own daemon surface. Where both exist, `tldr daemon start` and `tldr-ctl init` are alternate front-ends to the same daemon.
 
 **Grouping note:** Per `05_OMITTED_COMMANDS_RATIONALE.md` §3, the 6 subcommands (start, stop, status, list, query, notify) are documented under a SINGLE `daemon` entry in the SKILL.md. This dossier covers the whole family.
 
@@ -60,9 +77,22 @@ Commands:
 
 ### `status` (running):
 ```json
-{ "status": "running", "uptime": 0.16, "uptime_human": "0h 0m 0s", "files": 0,
-  "project": "<absolute path>", "salsa_stats": { "hits": 0, "misses": 0, "invalidations": 0, "recomputations": 0 } }
+{ "status": "running", "uptime": 598.85, "uptime_human": "0h 9m 58s", "files": 0,
+  "project": "<absolute path>",
+  "salsa_stats": { "hits": 0, "misses": 0, "invalidations": 0, "recomputations": 0 },
+  "liveness": {
+    "presence_age_secs": { "cli_poke": 0.006, "internal": 598.855, "socket": 0.003, "watcher": 598.855 },
+    "busy": [],
+    "idle_timeout_secs": 1800,
+    "idle_shutdown_in_secs": 1799.997
+  },
+  "semantic_index": { "state": "cold" },
+  "memory": { "rss_bytes": 349224960, "peak_rss_bytes": 349224960 } }
 ```
+> **New fields (2026-06-04 re-audit).** `liveness`, `semantic_index`, and `memory` are present when the daemon supplies them and OMITTED otherwise (`skip_serializing_if = None`), so schema consumers must treat all three as optional:
+> - `liveness.presence_age_secs` — seconds since each presence source (`cli_poke`, `socket`, `watcher`, `internal`) was last seen; `busy` lists in-flight work with age (a hung build shows here as an ever-growing entry); `idle_shutdown_in_secs` is the deadline (OMITTED when busy work defers it), `idle_timeout_secs` the configured window (default 1800).
+> - `semantic_index.state` — `"warm"` (then `vectors: <n>`), `"building"`, or `"cold"`.
+> - `memory.rss_bytes` / `peak_rss_bytes` — daemon process RSS; either may be `null` on platforms where it is unreadable.
 
 ### `status` (not running):
 ```json
@@ -165,7 +195,7 @@ Variable per `<CMD>`. `query ping` → `{ status: "ok", message: "pong" }`. `que
 - **P23** — `list` with no daemons: `{ daemons: [] }` (3 lines). Empty registry.
 - **P24** — clap-style: `"error: unrecognized subcommand 'wat'"`, exit `2`.
 - **P25** — clap-style: `"error: invalid value 'brainfuck' for '--lang <LANG>': Unknown language: brainfuck"`, exit `2`.
-- **P26** — `-q quiet`: 0 lines stdout. TRULY suppresses output (matches `tldr cache stats -q` pattern).
+- **P26** — `-q quiet`: **suppresses only human-readable Text; JSON/Compact payload is still emitted** (corrected 2026-06-30, `TLDR-3bk`). Previously this (and `cache stats -q`, `daemon list -q`) emitted 0 bytes — that was a bug. Now `-q` matches the rest of the CLI: progress/Text suppressed, result payload preserved. Re-verify: `tldr -q daemon status | wc -c` → >0.
 - **P27** — `--foreground` + timeout: prints initial output, daemon would run in foreground until killed. `timeout 1` truncates after 1s. Exit 0.
 
 ---
@@ -204,8 +234,8 @@ Source enforces that the notified file is inside the daemon's project root — p
 
 - **Under the hood:** TLDR daemon is a long-running background process that maintains a Salsa-based incremental computation graph in memory. CLI commands communicate via Unix domain sockets (`/tmp/tldr-<hash>.sock`). Multi-daemon: one daemon PER project (hashed path → socket name). The Salsa cache enables 10-100× speedup for repeated queries (e.g., `tldr search`, `tldr semantic`). `notify` accumulates file changes; threshold-based reindexing avoids per-change cost.
 - **Performance:** Daemon startup ~50-100ms. `query ping` round-trip ~1ms. Status queries are cheap.
-- **LLM cognitive load:** The daemon is INFRASTRUCTURE — agents should start it once, run their analyses, and let it persist between invocations. Manual `daemon` commands are typically only needed for: (1) initial start before warmup, (2) status check when debugging slowness, (3) `stop --all` for cleanup. Per OMITTED_RATIONALE §3, the 6 subcommands are GROUPED in agent skills to reduce surface area.
-> Most analysis commands (search, semantic, structure, hubs, etc.) call `try_daemon_route` internally — agents typically never need to invoke `daemon` directly.
+- **LLM cognitive load:** Under **ADR-10 (no silent fallback)** the daemon is no longer an optional speedup — it is the default execution path. Daemon-capable commands (`structure`, `calls`, `extract`, `imports`, `importers`, `dead`, `context`, `tree`, search/semantic, …) **require a running daemon and fail loudly when it is absent**, printing a hint to start one. The agent has exactly two sanctioned modes: (a) ensure a daemon is running (`tldr daemon start -p "$(pwd)"`, or a supervisor like `tldr-ctl`) and let every command route through it, or (b) pass **`--oneshot`** (alias `--local`) for a single local in-process compute. There is no silent middle ground anymore. Per OMITTED_RATIONALE §3, the 6 subcommands are still GROUPED in agent skills to reduce surface area.
+> Daemon-capable commands now route through `DaemonRoute`: with a daemon they serve from it; without one they error (exit 1) unless `--oneshot` is given. "Just run the command and it transparently falls back to local" is NO LONGER TRUE (changed 2026-06-27, `TLDR-7pp.1.5`).
 
 ---
 
@@ -226,7 +256,7 @@ Source enforces that the notified file is inside the daemon's project root — p
 ## Agent Synthesis
 
 > **How to use `tldr daemon`:**
-> Background-process manager for the Salsa cache. 6 subcommands: `start`, `stop`, `status`, `list`, `query`, `notify`. Each emits a DIFFERENT JSON schema (see Output Shape). Most analysis commands invoke the daemon automatically via `try_daemon_route` — explicit `daemon` calls are usually only needed for initial start, status diagnostics, or `stop --all` cleanup. Default JSON; `-f text` for human display; `-f compact` for one-line; `sarif`/`dot` rejected. Exit codes: 0 ok (incl. idempotent stop-when-not-running, status-fallback-to-active-daemon), 1 daemon-already-running / no-daemon / bad-json / notify-outside-root, 2 missing subcommand / bogus subcommand / bad-lang.
+> Background-process manager for the Salsa cache. 6 subcommands: `start`, `stop`, `status`, `list`, `query`, `notify`. Each emits a DIFFERENT JSON schema (see Output Shape). Under **ADR-10** the daemon is REQUIRED for daemon-capable analysis commands — they fail loudly (exit 1) when no daemon is running unless you pass `--oneshot`/`--local`. So agents now explicitly `tldr daemon start -p "$(pwd)"` at session start (or rely on a supervisor), then run analyses against it; `daemon` subcommands are also used for status diagnostics and `stop --all` cleanup. Default JSON; `-f text` for human display; `-f compact` for one-line; `sarif`/`dot` rejected. Exit codes: 0 ok (incl. idempotent stop-when-not-running, status-fallback-to-active-daemon), 1 daemon-already-running / no-daemon / bad-json / notify-outside-root, 2 missing subcommand / bogus subcommand / bad-lang.
 >
 > **Crucial Rules:**
 > - **EACH SUBCOMMAND HAS A DIFFERENT SCHEMA.** Agents schema-validating output MUST branch on the subcommand. Key shapes: status running has `{ status, uptime, uptime_human, files, project, salsa_stats }`; status not_running has `{ status, message }`; start has `{ status, pid, socket, message }`; list has `{ daemons: [...] }`; notify has `{ status, dirty_count, threshold, reindex_triggered }`.
@@ -240,8 +270,8 @@ Source enforces that the notified file is inside the daemon's project root — p
 > - **`query <CMD>` requires daemon running.** P14 confirms: exit 1 `"Daemon not running"` when daemon stopped. To query, always `start` first.
 > - **`query --json '{ malformed'` produces a clear JSON-parse error** (P16). The `--json` is passed as-is to the daemon protocol.
 > - **`uptime` is FLOAT SECONDS; `uptime_human` is FORMATTED** (e.g., `"0h 0m 0s"`). Both present — pick based on consumer.
-> - **`-q quiet` TRULY suppresses output** (P26: 0 lines stdout). Same as cache stats. Unusual — most commands' -q only suppresses progress.
-> - **NO daemon route (recursive):** these commands don't call `try_daemon_route` (because they ARE the daemon API).
+> - **`-q quiet` suppresses only Text, not the result payload** (corrected 2026-06-30, `TLDR-3bk`). JSON/Compact always emit; `-q` drops human-readable Text and progress. (Before the fix, `daemon status -q`/`list -q`/`cache stats -q` wrongly emitted 0 bytes.)
+> - **NO daemon route (recursive):** these subcommands don't go through `DaemonRoute` (they ARE the daemon API). ADR-10's require-a-daemon rule applies to analysis commands, not to `daemon` itself — `daemon status`/`list`/`stop` work whether or not a daemon is running.
 >
 > **Subcommand reference:**
 > - `tldr daemon start [--project <PATH>] [--foreground]` — start
@@ -251,4 +281,4 @@ Source enforces that the notified file is inside the daemon's project root — p
 > - `tldr daemon query <CMD> [--json <PARAMS>]` — raw IPC query
 > - `tldr daemon notify <FILE>` — invalidate single file (threshold-based reindex)
 >
-> **With common flags:** `tldr daemon start && tldr warm . && <run-analyses> && tldr daemon stop` (use as a workflow wrapper: warm the daemon, run your analyses, clean up — though most analyses auto-route through the daemon, so explicit `daemon start` is only needed for the initial warmup).
+> **With common flags:** `tldr daemon start -p "$(pwd)" && <run-analyses> && tldr daemon stop` — start the daemon, run your analyses (they route through it automatically), clean up. Under ADR-10 the explicit `daemon start` is now REQUIRED for daemon-capable commands (or use `--oneshot` per command); it is no longer just a warmup optimization. `tldr warm .` is optional and pre-populates the Salsa cache for faster first queries.

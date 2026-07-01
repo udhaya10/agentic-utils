@@ -6,6 +6,8 @@
 
 **Pitch**: Project-wide function-to-function call graph in one shot — every cross-file edge, ready to pipe into Graphviz.
 
+**Daemon (ADR-10)**: `tldr calls` requires a running daemon — with none it fails loudly (`Error: daemon not running — start it with: tldr daemon start …`). Start one (`tldr daemon start -p "$(pwd)"`) or pass the global `--oneshot` (alias `--local`) flag for a one-off local run.
+
 **Why reach for it**
 - Single command yields the whole forward call graph; no per-function probing required
 - DOT format (`-f dot`) renders directly through `dot -Tsvg` for visualization

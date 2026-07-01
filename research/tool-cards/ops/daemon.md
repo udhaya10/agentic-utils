@@ -9,14 +9,14 @@
 **Why reach for it**
 - `status` exposes Salsa `hits / misses / invalidations / recomputations` for diagnosing why a query is slower than expected
 - `list` and `stop --all` handle the v0.3.0 multi-project registry — one daemon per project, all visible at once
-- The supervisor daemon (`tldr-cli-demon`) manages start/warm/embed automatically — agents should only use `daemon status` and `daemon list` for diagnostics
+- Under **ADR-10 (no silent fallback)**, daemon-capable analysis commands REQUIRE a running daemon and fail loudly without one — so `tldr daemon start -p "$(pwd)"` is the deliberate first step of an analysis session (or pass `--oneshot` per command for a one-off local run)
 
 **When to use**
 - Debugging "why is my query slow" — `tldr daemon status -p "$(pwd)"` shows whether the daemon is even running and what its Salsa stats look like (bare `status` and `--project .` fail when >1 daemon exists)
 - Checking which projects have active daemons (`tldr daemon list`)
 
 **When NOT to use**
-- Just running a single one-shot analysis — let the analysis command spawn the daemon itself
+- A single one-off local analysis — pass the global `--oneshot` (alias `--local`) flag to that command instead of managing a daemon (under ADR-10 the command will NOT silently spawn one or fall back)
 - Inspecting on-disk cache size (use `tldr cache stats`, not `daemon status`)
 
 **Usage (copy from `verified-invocations.md` — do not reconstruct)**:
@@ -32,7 +32,7 @@ tldr daemon start && tldr daemon status && tldr daemon stop
 tldr daemon list
 ```
 
-**Output in plain words**: Each subcommand returns its own JSON shape — `start` emits `pid + socket + message`, `status` emits running-state plus uptime and Salsa counters, `list` emits an array of registered daemons, `notify` reports dirty-file accumulation against a 20-file reindex threshold.
+**Output in plain words**: Each subcommand returns its own JSON shape — `start` emits `pid + socket + message`, `status` emits running-state plus uptime, Salsa counters, and (when available) liveness/idle-deadline, semantic-index state, and process memory (RSS), `list` emits an array of registered daemons, `notify` reports dirty-file accumulation against a 20-file reindex threshold.
 
 **Killer detail**: Every subcommand has a different top-level schema — agents schema-validating output must branch on the subcommand name, not assume a single envelope.
 

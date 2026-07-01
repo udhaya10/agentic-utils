@@ -8,7 +8,7 @@
 
 **Why reach for it**
 - Self-monitoring: see how many tokens the tldr layer has saved over an entire session history
-- CWD-independent — runs from any directory because it reads `~/.tldr/stats.jsonl`, not project state
+- CWD-independent — runs from any directory because it reads global usage state, not project state
 - Empty case is genuinely actionable, not opaque
 - Zero positional args, minimal cognitive load
 

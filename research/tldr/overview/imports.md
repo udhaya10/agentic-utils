@@ -1,19 +1,36 @@
 # Command: `tldr imports`
 
+> ⚠️ **Maintainer-facing internals — do not propagate.** The file and folder locations in this dossier (e.g. `crates/…`, `~/.tldr/…`, on-disk cache and state paths) — together with source-line citations and internal symbol names — exist here only to keep the dossier reproducible and auditable. **They must NOT appear in any other file.** No `SKILL.md`, tool card, `AGENTS.md`, or runbook may reference a file path, source line, or internal symbol taken from this dossier. Those files address `tldr` only through its CLI surface: subcommands, flags, output schema, exit codes, and recovery hints.
+
 ## Environment Pin
 
 | Field | Value |
 |---|---|
 | `tldr --version` | 0.4.0 |
 | Build features | `semantic` |
-| Target repo | Stock-Monitor @ commit `e601869` |
-| Upstream `tldr-code` pinned to | local clone @ `6c4011a` (release v0.4.0) |
-| Daemon state at probe time | mixed (probe.sh cycles cold→warm; P16 cold, P17/P18/P19 warm) |
+| Target repo | Stock-Monitor @ commit `e601869` (original); re-audit verified against tldr-code self @ `8e545bc` |
+| Upstream `tldr-code` pinned to | local clone @ `8e545bc` (2026-06-28, v0.4.0) — re-audit; original audit pinned `6c4011a` |
+| Daemon state at probe time | re-audit: **no daemon running** (ADR-10 error + `--oneshot` probes only); original: mixed (probe.sh cycled cold→warm; P16 cold, P17/P18/P19 warm) |
+| Routing model | **ADR-10 no-silent-fallback** (2026-06-27) — `imports` requires a running daemon by default and fails loudly when absent; `--oneshot` (alias `--local`) is the only sanctioned local path |
 | OS | darwin 25.2.0 |
-| Probe date | 2026-05-22 |
+| Probe date | 2026-06-30 (re-audit); original audit 2026-05-22 |
 
 Re-run all evidence via [`imports.probes/probe.sh`](./imports.probes/probe.sh).
 See also: [agent-oriented tool card](../../tool-cards/overview/imports.md).
+
+---
+
+## Re-audit 2026-06-30 — what changed since the 2026-05-22 audit
+
+The original audit (2026-05-22) predates **ADR-10 "no silent fallback"** (landed 2026-06-27, `TLDR-7pp.1.5`). The CLI surface (`<FILE>` positional, `-l/--lang`, `--legacy-array`, `-f/--format`, `-q`, `-v`) is unchanged, and the JSON envelope/`ImportInfo` shapes are unchanged. The **routing model and the no-daemon error/exit behavior changed**. Deltas verified this re-audit (all via `--help` / ADR-10 error / `--oneshot`, no daemon started):
+
+1. **ADR-10: `imports` now REQUIRES a daemon by default and fails loudly.** With no daemon, `tldr imports <good-file>` exits **1** with the exact error: `Error: daemon not running — start it with: tldr daemon start  (or run tldr imports --oneshot for a one-off local compute)`. The old "auto-fallback to local compute" (silent `try_daemon_route`) is GONE. The global **`--oneshot`** flag (alias **`--local`**) is the only sanctioned no-daemon local path, and it now appears in `imports --help` (verified 2026-06-30).
+2. **Source symbol converted.** The old `try_daemon_route::<Vec<ImportInfo>>(…)` silent-fallback call is replaced by `route_for_path::<Vec<ImportInfo>>(…).into_hit_or_bail("imports")`, gated by `is_oneshot()` (both imported from `daemon_router`). This is the ADR-10 **DaemonRoute** model. The `--oneshot` branch calls a dedicated `compute_local()` helper. (Confirmed in `imports.rs` @ `8e545bc`.)
+3. **Bad-path exit code is now daemon-state-dependent (CORRECTION to P04).** `tldr imports /no/such/file.py` with **no daemon** → exit **1** ADR-10 error (NOT exit 2 / `PathNotFound`). Exit **2** `Error: Path not found:` now occurs ONLY under `--oneshot` (verified 2026-06-30). The original "three failure modes collapse onto exit 2" claim is corrected below — bad-path is exit 2 only on the local path.
+4. **Language is now resolved CLI-side BEFORE routing, for both paths.** `detect_or_parse_language(...)` runs at the top of `run()` and the resolved language travels on the wire as the `"language"` JSON key. Consequence: the envelope `language` field is now ALWAYS the resolved language and **can no longer read `"unknown"`** on the daemon path (the old best-effort post-return re-detection is gone). The old `params_with_file_lang` helper is replaced by an inline `serde_json::json!({"file":…, "language": language.as_str()})`.
+5. **Directory / non-source `<FILE>` fails fast at exit 11 regardless of daemon state** (P13/P14 preserved). Because language resolution moved CLI-side and ahead of routing, `tldr imports <dir>` now errors with `Unsupported language: Could not detect language for:` at exit **11** WITHOUT needing a daemon (verified both bare and `--oneshot`).
+
+Behavior preserved (re-verified via `--oneshot`): envelope shape `{file, language, imports}`; `--legacy-array` bare-array; `sarif`/`dot` rejection (exit 1); bad `--lang` clap error (exit 2); missing `<FILE>` clap error (exit 2); `-l <lang>` mismatch is still a silent non-error (exit 0, no warning).
 
 ---
 
@@ -52,9 +69,18 @@ Options:
   -v, --verbose
           Enable verbose/debug output
 
+      --oneshot
+          Compute locally in-process instead of routing through the daemon.
+
+          ADR-10 (no silent fallback): daemon-capable commands require a running daemon by default and fail loudly when it is absent. `--oneshot` is the ONLY sanctioned way to run a one-off local compute without a daemon.
+
+          [aliases: --local]
+
   -h, --help
           Print help (see a summary with '-h')
 ```
+
+> **`--oneshot` added in `--help` (re-audit 2026-06-30).** The original 2026-05-22 capture predates ADR-10 and did not list `--oneshot`/`--local`. The flag is a global flag accepted both before the subcommand (`tldr --oneshot imports <FILE>`) and after it (`tldr imports <FILE> --oneshot`); both forms verified equivalent 2026-06-30.
 
 ---
 
@@ -96,10 +122,11 @@ A `.py` file with `-l typescript` returns `{ ..., imports: [] }` with exit 0 —
 
 **Error shapes (all stderr):**
 - Missing FILE: clap-style `"error: the following required arguments were not provided: <FILE> …"` → exit **2**
-- Path not found: `"Error: Path not found: /no/such/file.py"` → exit **2** (TldrError::PathNotFound, NOT clap)
+- No daemon (ADR-10, **re-audit 2026-06-30**): `"Error: daemon not running — start it with: tldr daemon start  (or run tldr imports --oneshot for a one-off local compute)"` → exit **1**. This is now the default outcome for any valid-language `<FILE>` when no daemon is running; pass `--oneshot` to compute locally.
+- Path not found (**corrected 2026-06-30**): `"Error: Path not found: /no/such/file.py"` → exit **2** (TldrError::PathNotFound) — but ONLY under `--oneshot`. Without a daemon and without `--oneshot`, the ADR-10 error above fires FIRST (exit 1), because language is resolved from the extension and routing bails before the engine sees the missing file.
 - Format reject: `"Error: --format sarif not supported by imports. Use --format json. SARIF is only emitted by: vuln, clones."` → exit **1**
 - Bad `--lang`: clap-style `"error: invalid value 'X' for '--lang <LANG>': Unknown language: X"` → exit **2**
-- Directory / non-source FILE: `"Error: Unsupported language: Could not detect language for: <path>"` → exit **11** (TldrError::UnsupportedLanguage)
+- Directory / non-source FILE: `"Error: Unsupported language: Could not detect language for: <path>"` → exit **11** (TldrError::UnsupportedLanguage). **Re-audit 2026-06-30:** this now fires regardless of daemon state (language resolved CLI-side before routing), verified both bare and `--oneshot`.
 
 ---
 
@@ -132,7 +159,7 @@ A `.py` file with `-l typescript` returns `{ ..., imports: [] }` with exit 0 —
 - **P01** — `base.py` returns 4 imports (`abc` from-import with 2 names, `datetime` from-import with 1 name, `typing` from-import with 4 names, `pandas as pd` plain import with alias). Output proves the `names`/`is_from`/`alias` field semantics: `import pandas as pd` emits `{ module: "pandas", is_from: false, alias: "pd" }` with NO `names` field (skip-if-empty); `from abc import ABC, abstractmethod` emits `{ module: "abc", names: ["ABC", "abstractmethod"], is_from: true }` with NO `alias` field.
 - **P02** — `yahoo.py` returns 7 imports including `import math`, `from datetime import date`, `from backend.providers.base import Provider`. Output size ~700 bytes pretty-printed.
 - **P03** — stderr `"error: the following required arguments were not provided: <FILE>"`, exit **2** (clap). `ImportsArgs.file` is `PathBuf` (not `Option<PathBuf>`) so clap enforces it.
-- **P04** — stderr `"Error: Path not found: /no/such/file.py"`, exit **2** (NOT 5, NOT 1). **Cross-command divergence:** this is `TldrError::PathNotFound::exit_code() = 2` (`tldr-core/src/error.rs:317`). The CLI does NOT do upfront path validation (`imports.rs` has no `if !file.exists()` check); the error propagates from `get_imports` → `detect_or_parse_language`. Note: exit 2 is the SAME as clap missing-arg, so callers can't distinguish "no FILE given" from "FILE doesn't exist" by exit code alone — must parse stderr.
+- **P04** — stderr `"Error: Path not found: /no/such/file.py"`, exit **2** (NOT 5, NOT 1) — *this was the 2026-05-22 behavior.* **Corrected 2026-06-30 (ADR-10):** with no daemon, this same invocation now exits **1** with the daemon-not-running error, because language is resolved from the `.py` extension CLI-side and routing bails BEFORE the engine sees the missing file. The exit-2 `PathNotFound` path is reached ONLY under `--oneshot` (verified: `tldr --oneshot imports /no/such/file.py` → exit 2). Original analysis below still describes the local/`--oneshot` path: this is `TldrError::PathNotFound::exit_code() = 2` (`tldr-core/src/error.rs:317`); the CLI does NOT do upfront path validation; the error propagates from `get_imports` → `detect_or_parse_language`. Note: exit 2 is the SAME as clap missing-arg, so callers can't distinguish "no FILE given" from "FILE doesn't exist" by exit code alone — must parse stderr.
 - **P05** — stderr `"Error: --format sarif not supported by imports. Use --format json. SARIF is only emitted by: vuln, clones."`, exit `1`.
 - **P06** — Text format renders a bold filename header `backend/providers/base.py (4 imports)`, then a blank line, then one line per import (`from X: a, b`, `import X`, `import X as Y`). Progress message `"Parsing imports from backend/providers/base.py (Python)..."` on stderr.
 - **P07** — Single-line minified JSON envelope.
@@ -144,8 +171,8 @@ A `.py` file with `-l typescript` returns `{ ..., imports: [] }` with exit 0 —
 - **P13** — stderr `"Error: Unsupported language: Could not detect language for: backend"`, exit **11** (`TldrError::UnsupportedLanguage::exit_code() = 11`, `tldr-core/src/error.rs:329`). **Unique exit code for this command relative to definition/explain/importers** (which all collapse unsupported-language onto exit 1). Use exit 11 to distinguish "language detection failed" from "format rejected" (exit 1).
 - **P14** — Same shape as P13: `"Error: Unsupported language: Could not detect language for: README.md"`, exit `11`.
 - **P15** — `-q` suppresses stderr progress; stdout envelope unaffected.
-- **P16** — Cold-daemon path for `yahoo.py` returns 7 imports (44 lines JSON).
-- **P17** — Warm-daemon path returns byte-identical output to P16 (verified via `diff`).
+- **P16** — *2026-05-22:* "cold-daemon path" for `yahoo.py` returned 7 imports via silent auto-fallback. **Corrected 2026-06-30 (ADR-10):** there is no longer a silent cold-daemon fallback. With no daemon this invocation now ERRORS (exit 1, daemon-not-running). The equivalent local compute is now `tldr --oneshot imports yahoo.py` (verified to emit the same JSON envelope). The probe's `*.txt` capture reflects pre-ADR-10 behavior.
+- **P17** — *2026-05-22:* warm-daemon path returned byte-identical output to P16. **Re-audit note:** still true WHEN a daemon is running, but a daemon is now REQUIRED (not optional) unless `--oneshot` is passed. The cold-vs-warm distinction is replaced by daemon-running-vs-`--oneshot` (ADR-10).
 - **P18** — Warm-daemon + `--legacy-array` returns bare top-level array. Confirms the daemon path also branches on the flag at `imports.rs:74-93`. Daemon-routed result is `Vec<ImportInfo>` (raw); the CLI applies the envelope OR array shape after deserializing.
 - **P19** — Warm-daemon + `-l typescript` on a `.py` file returns `{ language: "typescript", imports: [] }`. **The `language` key in `params_with_file_lang` (`daemon_router.rs:179-186`) IS forwarded to the daemon** — contrast with `tldr importers` where the lang flag is dropped at the daemon boundary. The daemon honors the override and returns empty (no TS imports in a Python file).
 
@@ -154,14 +181,14 @@ A `.py` file with `-l typescript` returns `{ ..., imports: [] }` with exit 0 —
 ## Source Code Reality
 
 **Target file(s):**
-- `crates/tldr-cli/src/commands/imports.rs` (135 lines — small, clean)
+- `crates/tldr-cli/src/commands/imports.rs` (~135 lines — small, clean)
 - `crates/tldr-core/src/validation.rs:101-116` (`detect_or_parse_language`)
 - `crates/tldr-core/src/error.rs:314-358` (`TldrError::exit_code()`)
 - `crates/tldr-core/src/types.rs:1350-1362` (`ImportInfo`)
-- `crates/tldr-cli/src/commands/daemon_router.rs:179-186` (`params_with_file_lang`)
+- `crates/tldr-cli/src/commands/daemon_router.rs` (`is_oneshot`, `route_for_path`, `into_hit_or_bail` — the ADR-10 DaemonRoute API; **replaces** the old `params_with_file_lang`/`try_daemon_route` helpers for this command, confirmed 2026-06-30)
 - `crates/tldr-cli/src/output.rs:113` (`validate_format_for_command`)
 
-**Pinned to upstream commit:** `6c4011a` (release v0.4.0)
+**Pinned to upstream commit:** `8e545bc` (2026-06-28, v0.4.0) — re-audit; original audit pinned `6c4011a` (release v0.4.0)
 
 **Argument struct:**
 ```rust
@@ -180,24 +207,34 @@ pub struct ImportsArgs {
 ```
 Reveals: `file` is required (`PathBuf`, not `Option<PathBuf>` → clap exit 2 on missing); `lang` is `Option<Language>` (clap pre-parses, bad values → exit 2). `--legacy-array` has NO short flag.
 
-**No upfront path check:**
+**No upfront path check (corrected 2026-06-30 — ADR-10 routing):**
 ```rust
-// imports.rs:55-96 (excerpt) — no `if !file.exists()` anywhere
+// imports.rs run() (excerpt @ 8e545bc) — language resolved CLI-side, then DaemonRoute
 pub fn run(&self, format: OutputFormat, quiet: bool) -> Result<()> {
     let writer = OutputWriter::new(format, quiet);
-    let project = self.file.parent().unwrap_or(&self.file);
-    if let Some(result) = try_daemon_route::<Vec<ImportInfo>>(
-        project, "imports",
-        params_with_file_lang(&self.file, self.lang.as_ref().map(|l| l.as_str())),
-    ) { ... return Ok(()); }
-    // Fallback:
-    let language = detect_or_parse_language(self.lang.as_ref().map(|l| l.as_str()), &self.file)?;
-    ...
-    let result = get_imports(&self.file, language)?;  // <-- engine catches missing file
+    // Resolve language CLI-side (shared validator) so both paths agree.
+    let language =
+        detect_or_parse_language(self.lang.as_ref().map(|l| l.as_str()), &self.file)?;
+    // ADR-10 (TLDR-7pp.1.5): daemon is the only serve path; `--oneshot` is the
+    // sole explicit local-compute escape. No silent fallback.
+    let result: Vec<ImportInfo> = if is_oneshot() {
+        self.compute_local(language, &writer)?
+    } else {
+        let params = serde_json::json!({
+            "file": self.file,
+            "language": language.as_str(),
+        });
+        route_for_path::<Vec<ImportInfo>>(&self.file, "imports", params)
+            .into_hit_or_bail("imports")?   // <-- bails (exit 1) when no daemon
+    };
     ...
 }
+// compute_local() (reached only via --oneshot) calls get_imports(&self.file, language)
 ```
-Reveals: missing file is caught by the **engine** (`get_imports` → `TldrError::PathNotFound`), not by the CLI. Hence exit code 2 (TldrError) instead of the typed-RemainingError 5 or anyhow 1.
+Reveals (re-audit deltas vs the 2026-05-22 capture):
+- The old `try_daemon_route::<Vec<ImportInfo>>(…)` with silent local fallback is GONE. It is replaced by `route_for_path(…).into_hit_or_bail("imports")` gated by `is_oneshot()` (both from `daemon_router`) — the ADR-10 **DaemonRoute** model. Without a daemon and without `--oneshot`, `into_hit_or_bail` returns the daemon-not-running error (exit 1).
+- **Language is resolved CLI-side at the TOP of `run()` (before routing), for both paths.** A directory / non-source `<FILE>` therefore fails at exit 11 here, before any daemon decision (explains the re-audit P13/P14 = exit 11 with no daemon).
+- Missing-but-valid-extension file: `detect_or_parse_language` succeeds (extension-only, no existence check); the missing file is caught later — by the daemon-route bail (exit 1, no daemon) OR by `get_imports` inside `compute_local()` under `--oneshot` (`TldrError::PathNotFound`, exit 2).
 
 **`detect_or_parse_language` decides language detection:**
 ```rust
@@ -217,25 +254,23 @@ pub fn detect_or_parse_language(lang: Option<&str>, path: &Path) -> TldrResult<L
 ```
 Reveals: when `--lang` is given, it's parsed via `lang_str.parse()` (the `FromStr` for `Language`). When `--lang` is omitted, `Language::from_path` checks extension. For a directory (P13), `from_path` returns None → exit 11. The function does NOT validate that the file exists — that's deferred to `get_imports`.
 
-**Envelope vs legacy-array shape (BUG-18 schema unification):**
+**Envelope vs legacy-array shape (BUG-18 schema unification; corrected 2026-06-30):**
 ```rust
-// imports.rs:74-93 (daemon branch — fallback branch is similar)
+// imports.rs (current @ 8e545bc) — `language` is the CLI-resolved value, identical for both paths
+if writer.is_text() {
+    /* text renderer */
 } else if self.legacy_array {
-    writer.write(&result)?;
+    writer.write(&result)?;          // bare-array shape
 } else {
     let envelope = ImportsEnvelope {
         file: self.file.display().to_string(),
-        language: self.lang.as_ref().map(|l| l.as_str().to_string()).unwrap_or_else(|| {
-            detect_or_parse_language(None, &self.file)
-                .map(|l| l.as_str().to_string())
-                .unwrap_or_else(|_| "unknown".to_string())
-        }),
+        language: language.as_str().to_string(),   // resolved up-front; never "unknown"
         imports: result,
     };
     writer.write(&envelope)?;
 }
 ```
-Reveals: on the daemon path, the language field is best-effort — if detection fails post-daemon-return, the envelope shows `language: "unknown"` rather than failing. The cold path is unconditional (language is bound in the variable before this branch).
+Reveals (**corrected 2026-06-30**): the envelope `language` is now the single CLI-resolved `language` value (bound at the top of `run()`), so the daemon and `--oneshot` paths emit an IDENTICAL `language` field. The old best-effort post-daemon-return re-detection that could yield `language: "unknown"` is GONE — `language` is resolved (or the command already errored at exit 11) before this branch is reached.
 
 **Daemon route DOES forward language (contrast with importers):**
 ```rust

@@ -7,6 +7,8 @@
 > All probes in this document were run against a real codebase (Stock-Monitor,
 > tldr-code v0.4.0) and their outputs are captured in the `.probes/` directories
 > alongside the dossiers. Probe types: `happy` = working/verified, `failure` = error case.
+>
+> **ADR-10 (re-audit 2026-07-01):** `calls` and `dead` now REQUIRE a running daemon (or the global `--oneshot`/`--local` flag) — a bare invocation otherwise fails with `Error: daemon not running — start it with: tldr daemon start …`. `impact` was NOT converted and still computes locally without a daemon. See each command's tool card.
 
 ---
 

@@ -6,6 +6,8 @@
 
 **Pitch**: Single-file import lister — returns the typed import statements of one source file.
 
+**Daemon (ADR-10)**: `tldr imports` requires a running daemon — with none it fails loudly (`Error: daemon not running — start it with: tldr daemon start …`). Start one (`tldr daemon start -p "$(pwd)"`) or pass the global `--oneshot` (alias `--local`) flag for a one-off local run.
+
 **Why reach for it**
 - Parses multi-line and aliased imports correctly across languages, not just regex-matchable patterns
 - Returns a typed JSON envelope (`{file, language, imports}`) ready to pipe into another tool

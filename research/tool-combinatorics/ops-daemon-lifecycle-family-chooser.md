@@ -28,7 +28,7 @@ That order matters: `tldr warm` warms **four** caches (call_graph, structure, fi
 - **Preparing for repeated queries from CI or a long agent loop** → `tldr daemon start && tldr warm --background` while linters and tests start in parallel
 - **Diagnosing "why is my query slow?"** → `tldr daemon status` (shows Salsa hits / misses / invalidations / recomputations)
 - **Reclaiming disk space across stale projects** → `tldr cache stats` then, only if needed, `tldr cache clear`
-- **Single one-shot analysis** → reach for nothing in this family; let the analysis command auto-spawn the daemon via `try_daemon_route`
+- **Single one-shot analysis** → reach for nothing in this family; let the analysis command auto-spawn the daemon on first use
 
 ## Common mistakes
 

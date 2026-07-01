@@ -1,19 +1,34 @@
 # Command: `tldr extract`
 
+> ⚠️ **Maintainer-facing internals — do not propagate.** The file and folder locations in this dossier (e.g. `crates/…`, `~/.tldr/…`, on-disk cache and state paths) — together with source-line citations and internal symbol names — exist here only to keep the dossier reproducible and auditable. **They must NOT appear in any other file.** No `SKILL.md`, tool card, `AGENTS.md`, or runbook may reference a file path, source line, or internal symbol taken from this dossier. Those files address `tldr` only through its CLI surface: subcommands, flags, output schema, exit codes, and recovery hints.
+
 ## Environment Pin
 
 | Field | Value |
 |---|---|
 | `tldr --version` | 0.4.0 |
 | Build features | `semantic` (verified via runtime probe on 2026-05-21) |
-| Target repo | Stock-Monitor @ commit `e601869` |
-| Upstream `tldr-code` pinned to | `6c4011a` (release v0.4.0, 2026-05-11) |
-| Daemon state at probe time | warm (project = Stock-Monitor; cache cycled mid-probe for P12/P13) |
+| Target repo | Stock-Monitor @ commit `e601869` (original); tldr-code self @ HEAD (re-audit) |
+| Upstream `tldr-code` pinned to | `8e545bc` (2026-06-28, v0.4.0); original audit pinned to `6c4011a` (release v0.4.0, 2026-05-11) |
+| Daemon state at probe time | not running (re-audit probes used `--oneshot`); original: warm (project = Stock-Monitor; cache cycled mid-probe for P12/P13) |
+| Routing model | **ADR-10 no-silent-fallback** — `extract` requires a running daemon and fails loudly when absent; `--oneshot` (alias `--local`) is the only sanctioned local path |
 | OS | darwin 25.2.0 |
-| Probe date | 2026-05-22 |
+| Probe date | 2026-06-30 (re-audit); original audit 2026-05-22 |
 
 Re-run all evidence via [`extract.probes/probe.sh`](./extract.probes/probe.sh).
 See also: [agent-oriented tool card](../../tool-cards/overview/extract.md).
+
+---
+
+## Re-audit 2026-06-30 — what changed since the 2026-05-22 audit
+
+The original audit predates `tldr-code`'s daemon overhaul. The `extract` AST/output surface (signatures, schema, exit codes 1/2/11, sibling-aware language resolution) is **unchanged**, but the **daemon-routing model changed**. Deltas captured this re-audit (verified against `8e545bc`):
+
+1. **ADR-10 "no silent fallback" (landed 2026-06-27).** `extract` is daemon-capable and now **requires a running daemon by default; it fails loudly when one is absent** instead of silently computing locally. Verified — bare `tldr extract <file>` with no daemon exits **1** with the EXACT error:
+   `Error: daemon not running — start it with: tldr daemon start  (or run tldr extract --oneshot for a one-off local compute)`.
+2. **New global flag `--oneshot` (alias `--local`).** It is the ONLY sanctioned way to compute locally without a daemon. Now shown in `tldr extract --help`. Verified — `tldr --oneshot extract <file>` returns normal JSON, exit **0**.
+3. **The old "silent `try_daemon_route` auto-fallback to local compute" model is GONE.** Previously `extract` tried the daemon and transparently fell back to in-process compute; now that middle ground does not exist — you either have a daemon or pass `--oneshot`. The source symbol changed from `try_daemon_route` to `DaemonRoute`.
+4. **Probe-matrix consequence:** the original P12 ("cold daemon" → exit 0) no longer holds. Bare `extract` with the daemon stopped now ERRORS (exit 1, ADR-10). The byte-identical local result is reachable only via `--oneshot`. Corrected inline below.
 
 ---
 
@@ -49,9 +64,18 @@ Options:
   -v, --verbose
           Enable verbose/debug output
 
+      --oneshot
+          Compute locally in-process instead of routing through the daemon.
+          
+          ADR-10 (no silent fallback): daemon-capable commands require a running daemon by default and fail loudly when it is absent. `--oneshot` is the ONLY sanctioned way to run a one-off local compute without a daemon.
+          
+          [aliases: --local]
+
   -h, --help
           Print help (see a summary with '-h')
 ```
+
+> **`--help` delta (corrected 2026-06-30):** the original audit's capture predated ADR-10 and did not include the `--oneshot`/`--local` flag block shown above. Verified present in `tldr extract --help` against `8e545bc`.
 
 ---
 
@@ -86,7 +110,9 @@ Options:
 **Lang-mismatch result (P08):** Returns a structurally valid response with the requested language and **empty everything** — `imports: []`, `functions: []`, `classes: []`, empty `call_graph`. **Silent failure**, exit 0.
 
 **Error shapes — `extract` has THREE distinct exit codes:**
-- **Exit 1** — format validator rejection (P05): `Error: --format sarif not supported by extract. Use --format json. SARIF is only emitted by: vuln, clones.`
+- **Exit 1** — TWO causes (both exit 1):
+  - format validator rejection (P05): `Error: --format sarif not supported by extract. Use --format json. SARIF is only emitted by: vuln, clones.`
+  - **(added 2026-06-30) ADR-10 daemon-not-running** (no daemon, no `--oneshot`): `Error: daemon not running — start it with: tldr daemon start  (or run tldr extract --oneshot for a one-off local compute)`. Recovery: start a daemon, or re-run with `--oneshot`.
 - **Exit 2** — input problem:
   - Missing required arg (P03): clap-level error `error: the following required arguments were not provided: <FILE>` with `Usage:` hint
   - Bad path (P04): `Error: Path not found: <path>`
@@ -115,7 +141,7 @@ Slug convention: `NN-<token>[-<modifier>]`. The audit script globs by ID, so mod
 | P09 | `tldr extract backend/db.py -f compact` | format-compact | 0 | [`09-format-compact.*`](./extract.probes/) |
 | P10 | `tldr extract README.md` | boundary-non-source | 11 | [`10-non-source-md.*`](./extract.probes/) |
 | P11 | `tldr extract backend` | boundary-directory | 11 | [`11-directory-arg.*`](./extract.probes/) |
-| P12 | `tldr extract backend/db.py` *(daemon stopped)* | env-cold-daemon | 0 | [`12-cold-daemon.*`](./extract.probes/) |
+| P12 | `tldr extract backend/db.py` *(daemon stopped)* | env-cold-daemon | 0 *(orig); now **1** under ADR-10 — see note)* | [`12-cold-daemon.*`](./extract.probes/) |
 | P13 | `tldr extract backend/db.py` *(after `tldr warm`)* | env-warm-daemon | 0 | [`13-warm-daemon.*`](./extract.probes/) |
 
 ### Observations
@@ -131,7 +157,7 @@ Slug convention: `NN-<token>[-<modifier>]`. The audit script globs by ID, so mod
 - **P09 (compact, 1 line / ~4KB):** Same content as P01, all whitespace stripped.
 - **P10 (non-source file, `README.md`):** stderr `Error: Unsupported language: md`, exit `11`. **`.md` is not in the supported-language list.** Agent recovery: don't pipe non-source paths into `extract`.
 - **P11 (directory):** stderr `Error: Unsupported language: unknown`, exit `11`. Despite no path-existence check in `extract.rs`, the underlying parser refuses non-file targets. **Use `tldr structure <dir>` for directory-level analysis instead.**
-- **P12 (cold daemon, 260 lines):** Daemon stopped; output byte-identical to P13.
+- **P12 (cold daemon, 260 lines):** Daemon stopped; output byte-identical to P13. **Corrected 2026-06-30 (ADR-10):** with the daemon stopped, bare `tldr extract <file>` now FAILS LOUDLY (exit 1, `daemon not running …`) instead of silently computing locally. The byte-identical local result described here is now reachable only via `tldr --oneshot extract <file>` (verified exit 0, normal JSON against `8e545bc`). The original exit-0 capture reflects the pre-ADR-10 silent-fallback behavior.
 - **P13 (warm daemon, after `tldr warm`):** Cache populated; exit 0, 260 lines. Byte-identical to P12. As with `structure`, the speedup is timing-only on small inputs — output is invariant.
 
 ---
@@ -179,6 +205,8 @@ if let Some(result) = try_daemon_route::<ModuleInfo>(
     params_with_file_lang(&self.file, resolved_lang.as_ref().map(|l| l.as_str())),
 ) { ... }
 ```
+> **Corrected 2026-06-30 (ADR-10):** the symbol `try_daemon_route` was **renamed to `DaemonRoute`** and its semantics changed — it no longer silently falls back to local compute when no daemon is present. Under ADR-10 the route either serves from a running daemon or errors (exit 1) unless the global `--oneshot`/`--local` flag selects in-process compute. The snippet above reflects the pre-2026-06-27 source; the current code routes `extract` through `DaemonRoute` and honors `--oneshot`. (Verified behaviorally via `--help` + the no-daemon error + `--oneshot` JSON; exact current line numbers not re-confirmed this re-audit.)
+
 **Hidden constraint:** the daemon's cache is keyed on `(parent_dir, file, language)`. Different daemons (e.g., one for `backend/`, one for `webui/`) maintain separate caches. The cache key correctly partitions on language, so `-l rust` and no `-l` flag produce separate cache entries.
 
 **Fallback compute (`extract.rs:62-67`):**
@@ -200,7 +228,7 @@ This is where the `Unsupported language` error (exit 11) originates — the pars
 ## Architectural Deep Dive
 
 - **Engine:** Tree-sitter AST parser, same per-language parser pool used by `structure`. Additional: builds an intra-file call graph by walking the AST for call expressions.
-- **Cache layer:** Daemon-backed, keyed on `(parent_dir, file, language)`. ~35x source-stated speedup on warm cache. Cache invalidates when language hint changes.
+- **Cache layer:** Daemon-backed, keyed on `(parent_dir, file, language)`. ~35x source-stated speedup on warm cache. Cache invalidates when language hint changes. **(ADR-10, 2026-06-27):** the daemon is no longer an optional speedup for `extract` — it is the default execution path. Bare `extract` requires a running daemon and fails loudly (exit 1) when absent; pass `--oneshot`/`--local` for a one-off in-process compute. Routing goes through `DaemonRoute` (formerly `try_daemon_route`), which no longer silently falls back to local.
 - **Language resolution:** **More sophisticated than `structure`.** Cascade is `explicit -l → from_path_with_siblings(file)`. Sibling-aware: `.h` in a C++ codebase parses as C++. Passing `--lang` bypasses this widening.
 - **Call graph:** Intra-file only. For cross-file call graphs, use `tldr calls` or `tldr impact`.
 - **LLM cognitive load:** Replaces "read this 1000-line file to find the function definition I need." Agents use `extract` to:
@@ -231,6 +259,7 @@ This is where the `Unsupported language` error (exit 11) originates — the pars
 > Use to dump a single file's complete structure — every function with line numbers, every import, every class, plus the intra-file call graph. The line numbers in the output are the key value: they unblock `tldr slice`, `tldr reaching-defs`, and other commands that require explicit `<line>` arguments.
 >
 > **Crucial Rules:**
+> - **(ADR-10, no silent fallback) `extract` REQUIRES a running daemon.** Bare `tldr extract <file>` with no daemon fails loudly: exit 1, `Error: daemon not running — start it with: tldr daemon start  (or run tldr extract --oneshot for a one-off local compute)`. There is no silent local fallback anymore. Either `tldr daemon start -p "$(pwd)"` first, or pass the global **`--oneshot`** (alias `--local`) flag: `tldr --oneshot extract <file>`.
 > - **`<FILE>` is REQUIRED.** Omitting it produces a clap error (exit 2) with a `Usage:` hint. This is not like `tree`/`structure` where the path defaults to `.`.
 > - **Pass a file, not a directory.** Passing a directory (P11) returns `Error: Unsupported language: unknown`, exit 11. Use `tldr structure <dir>` for directory-level analysis.
 > - **Pass a source file, not docs/config.** `README.md`, `.json`, `.toml`, etc. return `Error: Unsupported language: <ext>`, exit 11.
@@ -243,7 +272,8 @@ This is where the `Unsupported language` error (exit 11) originates — the pars
 > - **Empty extraction arrays are the red flag.** If you get exit 0 but `functions: []`, `classes: []`, `imports: []`, you probably passed a wrong `-l` flag — drop it and let auto-detection run.
 >
 > **Commands:**
-> - Default: `tldr extract <file>`
+> - Default (requires a running daemon under ADR-10): `tldr extract <file>`
+> - No-daemon one-off (in-process compute): `tldr --oneshot extract <file>` (alias `--local`)
 > - Human-readable: `tldr extract <file> -f text`
 > - Single-line for piping: `tldr extract <file> -f compact`
 > - Then drive subsequent calls: e.g. `tldr slice <file> <function-name> <line-from-extract>`

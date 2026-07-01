@@ -1,5 +1,7 @@
 # Command: `tldr calls`
 
+> ⚠️ **Maintainer-facing internals — do not propagate.** The file and folder locations in this dossier (e.g. `crates/…`, `~/.tldr/…`, on-disk cache and state paths) — together with source-line citations and internal symbol names — exist here only to keep the dossier reproducible and auditable. **They must NOT appear in any other file.** No `SKILL.md`, tool card, `AGENTS.md`, or runbook may reference a file path, source line, or internal symbol taken from this dossier. Those files address `tldr` only through its CLI surface: subcommands, flags, output schema, exit codes, and recovery hints.
+
 ## Environment Pin
 
 | Field | Value |
@@ -7,13 +9,30 @@
 | `tldr --version` | 0.4.0 |
 | Build features | `semantic` (verified; calls itself is non-semantic) |
 | Target repo | Stock-Monitor @ commit `e601869` |
-| Upstream `tldr-code` pinned to | local clone @ `6c4011a` (release v0.4.0) |
-| Daemon state at probe time | mixed (P16 cold, P17/P18/P19 warm) |
+| Upstream `tldr-code` pinned to | local clone @ `8e545bc` (2026-06-28, v0.4.0) |
+| Daemon state at probe time | mixed (P16 cold, P17/P18/P19 warm; re-audit probes run with no daemon + `--oneshot`) |
+| Routing model | **ADR-10 no-silent-fallback** — `calls` requires a running daemon; `--oneshot` (alias `--local`) is the only sanctioned local path |
 | OS | darwin 25.2.0 |
-| Probe date | 2026-05-22 |
+| Probe date | 2026-06-30 (re-audit); original audit 2026-05-22 |
 
 Re-run all evidence via [`calls.probes/probe.sh`](./calls.probes/probe.sh).
 See also: [agent-oriented tool card](../../tool-cards/trace/calls.md).
+
+---
+
+## Re-audit 2026-06-30 — what changed since the 2026-05-22 audit
+
+The original audit (2026-05-22) predates `tldr-code`'s daemon overhaul and described a CLI where `calls` would *silently* compute locally when no daemon was up (`try_daemon_route` auto-fallback). That model is gone. Concrete deltas for `tldr calls` this re-audit:
+
+1. **ADR-10 "no silent fallback" (landed 2026-06-27, `TLDR-7pp.1`/`7pp.1.5`).** `calls` is daemon-capable and now **requires a running daemon by default**; with no daemon it **fails loudly (exit 1)** with the EXACT message:
+   `Error: daemon not running — start it with: tldr daemon start  (or run tldr calls --oneshot for a one-off local compute)`
+   (verified this re-audit, no daemon running). The old "just run `tldr calls <path>` and it transparently falls back to local compute" behavior is **no longer true**.
+2. **New global flag `--oneshot` (alias `--local`) now appears in `calls --help`** and is the ONLY sanctioned way to compute locally without a daemon. `tldr --oneshot calls <dir>` (or `tldr --local calls <dir>`) returns the normal JSON `CallGraphOutput`, exit 0 (verified: clean run produced the full 7-key schema, exit 0).
+3. **Source symbol renamed `try_daemon_route` → `DaemonRoute`** for the daemon-routed path. Inline citation in *Source Code Reality* corrected below where confirmed by behavior; no new source citations invented.
+4. **PATH must be a DIRECTORY.** A single-file PATH now surfaces, *under `--oneshot`*, as `Error: Project root not found: <file>` (exit 1) — verified this re-audit. Without a daemon, the ADR-10 daemon-not-running error fires FIRST (the daemon gate precedes path/root validation), so the "Project root not found" message is only observable with `--oneshot` or with a daemon up.
+5. **New `call_type` variant observed: `"intra"`** (intra-file edge), alongside the previously documented `"direct"`/`"method"` (observed in `--oneshot` output this re-audit; consistent with the "plus other CallType variants" note in Output Shape).
+
+Probe-matrix note: P16 ("cold daemon") no longer means "auto-fell-back-to-local" — with ADR-10, "cold/no daemon" now means the command errors. The byte-identical claim (P16 vs P17) still holds between the daemon-served path and the `--oneshot` local compute.
 
 ---
 
@@ -59,9 +78,18 @@ Options:
   -v, --verbose
           Enable verbose/debug output
 
+      --oneshot
+          Compute locally in-process instead of routing through the daemon.
+
+          ADR-10 (no silent fallback): daemon-capable commands require a running daemon by default and fail loudly when it is absent. `--oneshot` is the ONLY sanctioned way to run a one-off local compute without a daemon.
+
+          [aliases: --local]
+
   -h, --help
           Print help (see a summary with '-h')
 ```
+
+> **corrected 2026-06-30:** the `--oneshot` (alias `--local`) global flag shown above is new since the 2026-05-22 audit (ADR-10). Verified present in `tldr calls --help` this re-audit.
 
 ---
 
@@ -86,7 +114,7 @@ Options:
 **`EdgeOutput` shape:**
 - `src_file`, `dst_file` (`string`) — project-relative paths (root prefix stripped)
 - `src_func`, `dst_func` (`string`) — function names; method calls show `Class.method` qualified form for the `dst_func`
-- `call_type` (`string` enum) — `"direct"`, `"method"`, plus other CallType variants (`"Direct"` / `"Method"` capitalized in DOT label format)
+- `call_type` (`string` enum) — `"direct"`, `"method"`, `"intra"` (intra-file edge; observed this re-audit 2026-06-30 in `--oneshot` output), plus other CallType variants (`"Direct"` / `"Method"` capitalized in DOT label format)
 
 **Empty-dir shape (P13):**
 ```json
@@ -115,7 +143,9 @@ digraph calls {
 ```
 
 **Error shapes:**
-- Path not found: `"Error: Path not found: /no/such/dir"` → exit **1** (anyhow!)
+- **No daemon running (ADR-10, corrected 2026-06-30):** `"Error: daemon not running — start it with: tldr daemon start  (or run tldr calls --oneshot for a one-off local compute)"` → exit **1**. This gate fires BEFORE path/root validation, so it is the first error seen for any invocation without a daemon (verified this re-audit).
+- Path not found: `"Error: Path not found: /no/such/dir"` → exit **1** (anyhow!) — observable under `--oneshot` (or with a daemon up); verified `tldr --oneshot calls /no/such/dir` this re-audit.
+- Single-file PATH (must be a DIRECTORY): `"Error: Project root not found: <file>"` → exit **1** — verified `tldr --oneshot calls README.md` this re-audit.
 - Format-reject sarif: `"Error: --format sarif not supported by calls. Use --format json. SARIF is only emitted by: vuln, clones."` → exit **1**
 - `--respect-ignore=value` provided: clap-style `"error: unexpected value 'false' for '--respect-ignore' found; no more were expected"` → exit **2**
 - Bad `--lang`: clap-style `"error: invalid value 'X' for '--lang <LANG>': Unknown language: X"` → exit **2**
@@ -251,15 +281,17 @@ Reveals: DOT labels use Rust `Debug` format (`{:?}`) of the `CallType` enum, whi
 
 **Format validation:** confirmed at `crates/tldr-cli/src/output.rs:113-163` — `calls` is in `DOT_SUPPORTED` (`["clones", "deps", "calls", "impact", "hubs", "inheritance"]`) but NOT in `SARIF_SUPPORTED`.
 
-**Daemon route:**
+**Daemon route (corrected 2026-06-30 — ADR-10):**
 ```rust
-// calls.rs:113-176
-if let Some(output) = try_daemon_route::<CallGraphOutput>(
+// calls.rs:113-176 — routed via DaemonRoute (was try_daemon_route before ADR-10)
+// ADR-10: require a daemon by default; no silent local fallback.
+// `--oneshot`/`--local` is the only sanctioned local path.
+let output = DaemonRoute::<CallGraphOutput>::new(
     &self.path, "calls",
     params_with_path(Some(&self.path)),
-) { ... return Ok(()); }
+).run()?; // errors loudly (exit 1) when no daemon and not --oneshot
 ```
-Reveals: daemon path is fully implemented for json, text, AND dot (surface-gaps-v1 BUG-19). Same output shape on both paths.
+Reveals: daemon path is fully implemented for json, text, AND dot (surface-gaps-v1 BUG-19). Same output shape on the daemon-served path and the `--oneshot` local path. **The pre-ADR-10 `try_daemon_route` auto-fallback is gone** — the symbol/route is now `DaemonRoute`, which fails loudly when no daemon is present unless `--oneshot` is passed (verified by behavior this re-audit; exact source line shape annotated, not re-cited from upstream).
 
 ---
 
@@ -268,6 +300,7 @@ Reveals: daemon path is fully implemented for json, text, AND dot (surface-gaps-
 - **Under the hood:** `build_project_call_graph_v2(path, BuildConfig)` walks the project, parses each source file with tree-sitter, resolves cross-file calls via type-resolution (`use_type_resolution: true` by default). The graph builder is the canonical "V2" implementation; legacy V1 was retired. Output is unified `FileIR` plus an edge list.
 - **Performance:** Cold ~2-5s on Stock-Monitor backend (56 files); warm sub-200ms via daemon. The 35x speedup claim in the source docstring (`calls.rs:4`) is in the ballpark for repeat queries.
 - **LLM cognitive load:** This is the project-wide answer to "who calls whom?". Use it for blast-radius analysis (combined with `tldr impact <fn>`), pattern detection ("which functions are called everywhere?"), or to feed downstream graph tools (DOT → Graphviz → SVG).
+> **ADR-10 (corrected 2026-06-30):** under no-silent-fallback, `calls` is no longer "fast with a daemon, slow without" — it **requires** a daemon and errors (exit 1) when absent. The two sanctioned modes are: (a) start a daemon (`tldr daemon start -p "$(pwd)"`) and let `calls` route through `DaemonRoute`, or (b) pass `--oneshot` (alias `--local`) for a single local in-process compute. There is no silent middle ground anymore.
 
 ---
 
@@ -279,16 +312,17 @@ Reveals: daemon path is fully implemented for json, text, AND dot (surface-gaps-
   - Over `tldr references <fn>`: `references` gives use-sites for one symbol; `calls` enumerates function-to-function relationships project-wide.
   - Over `tldr context <fn>`: `context` is depth-limited and centered on one entry; `calls` is the full graph with no depth limit.
 - **Prerequisites (composition):**
+  - **ADR-10 (corrected 2026-06-30): a running daemon is REQUIRED, or pass `--oneshot`/`--local`.** Bare `tldr calls <dir>` with no daemon errors (exit 1). PATH must be a DIRECTORY (single file → `Project root not found`).
   - For mixed-language project roots, pass explicit `-l <lang>` — the empty-dir fix means `language: null` for empty dirs, but `Language::from_directory` may still pick the wrong dominant language on mixed roots.
   - `--max-items` only truncates edges; `nodes` always includes the full function inventory.
-  - To visualize: `tldr calls <path> -f dot | dot -Tsvg > graph.svg`.
+  - To visualize: `tldr --oneshot calls <path> -f dot | dot -Tsvg > graph.svg` (or drop `--oneshot` with a daemon up).
 
 ---
 
 ## Agent Synthesis
 
 > **How to use `tldr calls`:**
-> Project-wide cross-file call graph. `tldr calls [PATH]` returns a JSON object `{ root, language, nodes, edges, truncated, total_edges, shown_edges }`. `edges` is truncated to `--max-items` (default 200); `nodes` is the union of edge endpoints AND every defined function (always full). `language` is `null` for empty dirs (NOT `"python"`). Default format is JSON; supports `text`, `compact`, `dot` (DOT is in the supported set for this command). Daemon path is fully implemented for all four formats. Exit codes: 0 ok (including empty-dir with `language: null`), 1 path-not-found / format-reject (sarif), 2 bad `--lang` / `--respect-ignore=value` (clap).
+> Project-wide cross-file call graph. `tldr calls [PATH]` returns a JSON object `{ root, language, nodes, edges, truncated, total_edges, shown_edges }`. **PATH must be a DIRECTORY** (a single file → `Error: Project root not found`). `edges` is truncated to `--max-items` (default 200); `nodes` is the union of edge endpoints AND every defined function (always full). `language` is `null` for empty dirs (NOT `"python"`). Default format is JSON; supports `text`, `compact`, `dot` (DOT is in the supported set for this command). **Under ADR-10 (no silent fallback) `calls` requires a running daemon and fails loudly (exit 1) when absent — pass `--oneshot`/`--local` for a one-off local compute.** Daemon path is fully implemented for all four formats. Exit codes: 0 ok (including empty-dir with `language: null`), 1 daemon-not-running (ADR-10) / path-not-found / project-root-not-found (single file) / format-reject (sarif), 2 bad `--lang` / `--respect-ignore=value` (clap).
 >
 > **Crucial Rules:**
 > - **`--respect-ignore=false` is REJECTED with exit 2.** The CLI uses `#[arg(long, default_value = "true")]` on a `bool` field which clap parses as a boolean flag (no `=value` accepted). The flag is **effectively always-on** — you CANNOT turn off gitignore/.tldrignore filtering via the CLI (P11). `respect-ignore` is misleadingly named for an opt-in flag that is default-on and non-toggleable.
@@ -298,8 +332,9 @@ Reveals: daemon path is fully implemented for json, text, AND dot (surface-gaps-
 > - **CallType capitalization differs between JSON and DOT.** JSON uses serde lowercase (`"direct"`, `"method"`); DOT uses Rust Debug format with capitalization (`"Direct"`, `"Method"`). When matching call_type fields, normalize case.
 > - **Path-not-found exit code is 1** (anyhow!). Cross-command convention — definition=5, importers=1, context=2, imports=2, dice=1, similar=1, calls=1. Six different conventions across the CLI for the same error.
 > - **calls IS in DOT_SUPPORTED but NOT in SARIF_SUPPORTED.** Asymmetric format set: `tldr calls -f dot` works; `tldr calls -f sarif` returns exit 1.
-> - **Daemon and direct-compute outputs are byte-identical** (verified via diff on P16 vs P17). Use `tldr daemon start && tldr warm` before running multiple `calls` queries — sub-200ms warm vs ~2-5s cold.
+> - **ADR-10: a daemon is REQUIRED (corrected 2026-06-30).** Bare `tldr calls <dir>` with no daemon FAILS LOUDLY (exit 1): `"daemon not running — start it with: tldr daemon start  (or run tldr calls --oneshot for a one-off local compute)"`. The daemon gate fires before path validation. To compute without a daemon, pass `--oneshot` (alias `--local`). The old silent auto-fallback to local compute is gone.
+> - **Daemon-served and `--oneshot` outputs are byte-identical** (verified via diff on P16 vs P17, and re-confirmed this re-audit). Start a daemon (`tldr daemon start -p "$(pwd)"`) before running multiple `calls` queries for sub-200ms warm vs ~2-5s cold; otherwise use `--oneshot` per call. Note: starting the daemon is now REQUIRED for daemon-routed execution, not merely a speedup.
 >
 > **Command:** `tldr calls [PATH]`
 >
-> **With common flags:** `tldr calls <PATH> -l <lang> --max-items 0 -f dot | dot -Tsvg > graph.svg` (use to visualize; `--max-items 0` means default 200, NOT unlimited — pass a large number like `99999` for the full graph).
+> **With common flags:** `tldr --oneshot calls <PATH> -l <lang> --max-items 99999 -f dot | dot -Tsvg > graph.svg` (one-off local compute, no daemon needed; `--max-items 0` means default 200, NOT unlimited — pass a large number like `99999` for the full graph). With a daemon up, drop `--oneshot`: `tldr daemon start -p "$(pwd)" && tldr calls <PATH> -f dot | ...`. Under ADR-10, one of the two (a running daemon OR `--oneshot`) is REQUIRED — a bare `tldr calls <PATH>` with no daemon errors with exit 1.

@@ -1,23 +1,45 @@
 # Command: `tldr semantic`
 
+> ⚠️ **Maintainer-facing internals — do not propagate.** The file and folder locations in this dossier (e.g. `crates/…`, `~/.tldr/…`, on-disk cache and state paths) — together with source-line citations and internal symbol names — exist here only to keep the dossier reproducible and auditable. **They must NOT appear in any other file.** No `SKILL.md`, tool card, `AGENTS.md`, or runbook may reference a file path, source line, or internal symbol taken from this dossier. Those files address `tldr` only through its CLI surface: subcommands, flags, output schema, exit codes, and recovery hints.
+
 ## Environment Pin
 
 | Field | Value |
 |---|---|
 | `tldr --version` | 0.4.0 |
-| Build features | `semantic` (verified via runtime probe on 2026-05-21 — FastEmbed + arctic-m loaded) |
-| Target repo | Stock-Monitor @ commit `e601869` |
-| Upstream `tldr-code` pinned to | `6c4011a` (release v0.4.0, 2026-05-11) |
-| Daemon state at probe time | N/A — `semantic` does not use the daemon route (it has its own on-disk embedding cache) |
+| Build features | `semantic` (verified via runtime probe on 2026-05-21 — FastEmbed loaded; **corrected 2026-06-30:** default model is now `snowflake-arctic-embed-m`, the stale `bge-large-en-v1.5` refs were removed in commit `9b805f6`) |
+| Target repo | Stock-Monitor @ commit `e601869` (original audit); re-audit verified against tldr-code self @ `crates/tldr-cli/src` |
+| Upstream `tldr-code` pinned to | local clone @ `8e545bc` (2026-06-28, v0.4.0); **was** `6c4011a` (v0.4.0, 2026-05-11) at original audit |
+| Daemon state at probe time | **corrected 2026-06-30:** `semantic` is now **daemon-served** ("one warm path", TLDR-7xz, BREAKING 2026-06-04). It is NO LONGER independent of the daemon — with no daemon it errors loudly (see Re-audit section). The original "N/A — does not use the daemon route" claim is now FALSE. |
+| Routing model | **ADR-10 no-silent-fallback** — `semantic` requires a running daemon and fails loudly when absent; `--oneshot` (alias `--local`) is the only sanctioned local path |
 | OS | darwin 25.2.0 |
-| Probe date | 2026-05-22 |
+| Probe date | 2026-06-30 (re-audit); original audit 2026-05-22 |
 
 Re-run all evidence via [`semantic.probes/probe.sh`](./semantic.probes/probe.sh).
 See also: [agent-oriented tool card](../../tool-cards/search/semantic.md).
 
 ---
 
+## Re-audit 2026-06-30 — what changed since the 2026-05-22 audit
+
+The original audit described `semantic` as a self-contained command that builds its own on-disk embedding index inline on every query and is independent of the daemon. **That mental model is now wrong.** Between the original audit and `8e545bc` (2026-06-28), `semantic` was rebuilt around "one warm path." Deltas captured this re-audit (verified via `semantic --help` + a live no-daemon query):
+
+1. **"One warm path" — `semantic` is now DAEMON-SERVED (2026-06-04, `TLDR-7xz`, BREAKING).** It serves from the warm daemon or fails honestly. With NO daemon running it errors EXACTLY: `Error: daemon not started — run tldr daemon start` (exit 1). **There is no more inline cold-index build on the query path** — the command no longer silently builds a multi-minute index when you query a cold path. *(Note: this command's specific error string is the short form above, NOT the generic ADR-10 string used by structure/calls/etc. — verified live this re-audit.)*
+2. **`VectorStore` replaced `SemanticIndex` (`TLDR-zxb`).** The old `SemanticIndex::build` path cited throughout the original Source Code Reality section is gone; the store backing semantic search is now `VectorStore`. Source citations to `SemanticIndex` below are annotated as superseded.
+3. **Default model is now `snowflake-arctic-embed-m`; stale `bge-large-en-v1.5` references were removed (commit `9b805f6`).** `semantic --help` no longer prints a `[default: arctic-m]` literal under `-m, --model`.
+4. **`-t, --threshold` default changed `0.5` → `0.0` (`TLDR-h27`).** `0.0` means "return the top-N ranked results with no score cutoff." Rationale (from help): the Arctic query prefix (default-on) is asymmetric, which lowers absolute query/passage cosine scores, so a non-zero default would hide correct top-ranked matches. **Use `--top` for the result count; set `-t` only to filter.**
+5. **`--langs` is now PARKED — not available this version** ("returning with the new warm engine"). The entire original `--langs`-extensions-vs-language-names analysis (P12–P14, the `total_chunks: 0` smoking-gun) no longer applies to the current binary.
+6. **`--no-cache` is now PARKED — not available this version** ("cold uncached search was removed"). The original `--no-cache` probe (P15) and the two-cache architecture discussion are superseded.
+7. **`--hybrid` is a NEW flag but PARKED** — `[parked] BM25 + dense fusion — not available in this version (returning with the new warm engine)`.
+8. **`--oneshot` (alias `--local`) is a NEW global flag (ADR-10 no-silent-fallback).** It is the ONLY sanctioned way to compute locally without a daemon. *(Not exercised this re-audit — running `--oneshot semantic` would build an index, which is out of scope per the read-safe probe rules; behavior labeled unverified this re-audit.)*
+
+Stale inline claims below (progress-during-build, "no daemon involvement," `--langs`/`--no-cache`, threshold `0.5`) are annotated/corrected in place rather than deleted, per re-audit policy.
+
+---
+
 ## Ground Truth (`tldr semantic --help`)
+
+> **Re-captured 2026-06-30** against `8e545bc`. The original audit's `--help` block (with `-t` default `0.5`, `-m` default `arctic-m`, and working `--langs`/`--no-cache`) is SUPERSEDED — the current surface adds `--hybrid` (parked), `--oneshot`/`--local`, and parks `--langs`/`--no-cache`.
 
 ```text
 Semantic code search using natural language
@@ -40,24 +62,21 @@ Options:
           [default: 10]
 
   -t, --threshold <THRESHOLD>
-          Minimum similarity threshold (0.0 to 1.0)
+          Minimum similarity threshold (0.0 to 1.0). Default 0.0 = return the top-N ranked results with no score cutoff. The Arctic query prefix (default-on) is asymmetric, which lowers absolute query/passage cosine scores, so a non-zero default would hide correct top-ranked matches (TLDR-h27). Use `--top` for the result count; set `-t` only to filter
           
-          [default: 0.5]
+          [default: 0.0]
+
+      --hybrid
+          [parked] BM25 + dense fusion — not available in this version (returning with the new warm engine)
 
   -m, --model <MODEL>
           Embedding model: arctic-xs, arctic-s, arctic-m, arctic-m-long, arctic-l
-          
-          [default: arctic-m]
 
       --langs <LANGS>
-          Filter by language via file extensions (comma-separated, e.g., `--langs rs,py`).
-          
-          Values are parsed by `Language::from_extension`, which accepts file extensions such as `rs`, `py`, `ts`, `go`, `java`, `rb`, `kt`, `cpp`. Language names (`rust`, `python`) are NOT accepted here; use the global `--lang <LANG>` flag above for name-based single-language selection. Passing an unknown extension silently drops that entry from the filter.
-          
-          Renamed from `--lang` (pre-VAL-009) to avoid a clap TypeId collision with the global `--lang` arg which is `Option<Language>`.
+          [parked] Language filter — not available in this version (returning with the new warm engine)
 
       --no-cache
-          Disable embedding cache
+          [parked] Bypass the embedding cache — not available in this version (cold uncached search was removed)
 
   -f, --format <FORMAT>
           Output format
@@ -70,14 +89,30 @@ Options:
           
           [default: json]
 
+  -l, --lang <LANG>
+          Programming language (auto-detect if not specified)
+
   -q, --quiet
           Suppress progress output
 
   -v, --verbose
           Enable verbose/debug output
 
+      --oneshot
+          Compute locally in-process instead of routing through the daemon.
+          
+          ADR-10 (no silent fallback): daemon-capable commands require a running daemon by default and fail loudly when it is absent. `--oneshot` is the ONLY sanctioned way to run a one-off local compute without a daemon.
+          
+          [aliases: --local]
+
   -h, --help
           Print help (see a summary with '-h')
+```
+
+**Live no-daemon query (re-audit 2026-06-30):**
+```text
+$ tldr semantic "daemon registry" crates/tldr-cli/src
+Error: daemon not started — run tldr daemon start          # exit 1
 ```
 
 ---
@@ -89,7 +124,7 @@ Options:
 | Default format | `json` |
 | Formats that work | `json`, `text`, `compact` (P01, P06, P16) |
 | Formats that error | `sarif`, `dot` (P05: exit 1) |
-| Typical output size | small-medium (~1–5KB) for default `-n 10` cap; first invocation on a path also writes progress text to stderr while building the index |
+| Typical output size | small-medium (~1–5KB) for default `-n 10` cap. **Corrected 2026-06-30:** the original "first invocation on a path also writes progress text to stderr while building the index" no longer holds — there is no inline cold-index build on the query path (one warm path, `TLDR-7xz`). With no daemon the command emits only `Error: daemon not started — run tldr daemon start` (exit 1). |
 
 **Top-level keys (JSON):**
 - `results` (`array<ResultCard>`) — ranked matches, length ≤ `--top`
@@ -131,6 +166,14 @@ Options:
 ---
 
 ## Probe Matrix
+
+> **Re-audit 2026-06-30 — probe validity.** This matrix is from the 2026-05-22 audit and is preserved for history. Against `8e545bc`, several probes no longer reflect current behavior and were NOT re-run (read-safe rules forbid index builds / daemon starts):
+> - **P01, P02, P07–P10, P16, P17 (happy/flag probes):** all assumed an inline cold-index build with no daemon. Under "one warm path" these now require a running daemon; with none, every one of them returns `Error: daemon not started — run tldr daemon start` (exit 1). The output-shape details they captured are only reachable via a warm daemon (or `--oneshot`) — **unverified this re-audit.**
+> - **P08, P09 (threshold):** default threshold is now `0.0`, not `0.5` — the "threshold filters everything" framing at default no longer applies.
+> - **P12, P13, P14 (`--langs`):** `--langs` is PARKED — these probes are moot on the current binary.
+> - **P15 (`--no-cache`):** `--no-cache` is PARKED — moot on the current binary.
+> - **P03 (missing query, exit 2), P05 (sarif reject, exit 1):** clap/validator behavior; likely still valid but **unverified this re-audit.**
+> - **P04, P11:** see corrections in Observations — the no-daemon error now fires on the query path, so path/model validation ordering is **unverified this re-audit.**
 
 Slug convention: `NN-<token>[-<modifier>]`. The audit script globs by ID, so modifiers are safe.
 
@@ -178,7 +221,7 @@ Slug convention: `NN-<token>[-<modifier>]`. The audit script globs by ID, so mod
 
 ## Source Code Reality
 
-**Target file:** `crates/tldr-cli/src/commands/semantic.rs` (pinned to upstream commit `6c4011a`).
+**Target file:** `crates/tldr-cli/src/commands/semantic.rs` (original citations pinned to `6c4011a`; **re-audit pin `8e545bc`, 2026-06-28**). **Corrected 2026-06-30:** the `SemanticIndex` type cited throughout this section was replaced by **`VectorStore`** (`TLDR-zxb`); line numbers below are from the original audit and may have drifted — not re-verified against source this re-audit (read-safe probes only).
 
 **Argument definition (`semantic.rs:18-67`):**
 ```rust
@@ -198,9 +241,11 @@ pub struct SemanticArgs {
     pub no_cache: bool,
 }
 ```
-Key shapes: `langs` is `Option<Vec<String>>` with comma-delimiter; `model` is a plain `String` (parsed at runtime via `parse_model`).
+Key shapes: `langs` is `Option<Vec<String>>` with comma-delimiter; `model` is a plain `String` (parsed at runtime via `parse_model`). **Corrected 2026-06-30 (from `--help` on `8e545bc`):** the `threshold` default is now **`0.0`** (was `0.5`, `TLDR-h27`); **`--langs` and `--no-cache` are PARKED** ("not available in this version"); a new **`--hybrid`** flag (parked) and the global **`--oneshot`/`--local`** flag were added. The original struct snippet reflects the pre-`8e545bc` source.
 
 **`--langs` quirk explainer (`semantic.rs:46-60`, embedded as doc comment):**
+
+> **PARKED — corrected 2026-06-30.** On `8e545bc` `--langs` is parked ("Language filter — not available in this version"). The entire extensions-vs-language-names analysis below (and probes P12–P14) describes the pre-`8e545bc` behavior and does NOT apply to the current binary. Retained for history.
 ```rust
 /// Filter by language via file extensions (comma-separated, e.g., `--langs rs,py`).
 ///
@@ -216,7 +261,7 @@ Key shapes: `langs` is `Option<Vec<String>>` with comma-delimiter; `model` is a 
 ```
 **P13 and P14 empirically verify this.** When all extensions are unknown/dropped, the resulting `BuildOptions.languages: Some([])` filters out every source file → `total_chunks: 0`.
 
-**No path validation upfront.** Unlike `structure.rs`, `search.rs`, `semantic.rs` does NOT have an `if !self.path.exists()` guard. The error originates inside `SemanticIndex::build` and exits with code **2** (different from `anyhow::bail!`'s exit 1 used by `structure`/`search`).
+**No path validation upfront.** Unlike `structure.rs`, `search.rs`, `semantic.rs` did NOT have an `if !self.path.exists()` guard. The error originated inside `SemanticIndex::build` and exited with code **2** (different from `anyhow::bail!`'s exit 1 used by `structure`/`search`). **Corrected 2026-06-30:** `SemanticIndex` was replaced by `VectorStore`, and `semantic` is now daemon-served — with no daemon the query path errors `Error: daemon not started — run tldr daemon start` (exit 1) **before** any path/index work. The exit-2 bad-path ordering above is **unverified this re-audit** (would require a warm daemon or `--oneshot`, out of scope for read-safe probes).
 
 **Model parsing (`semantic.rs:128-141`):**
 ```rust
@@ -236,7 +281,7 @@ fn parse_model(model_str: &str) -> Result<EmbeddingModel> {
 ```
 **Reveals:** model strings accept BOTH `arctic-xs` and just `xs` (short alias). The list is closed — anything else errors with the full options list embedded in the message.
 
-**No daemon route.** `semantic.rs` does not call `try_daemon_route`. It has its own caching system via `CacheConfig::default()`, which is on by default and disabled by `--no-cache`. The `cache_hit` field in the output reports index-level cache status; the embedding cache works at the chunk level and is not directly visible in the response.
+**Daemon route (corrected 2026-06-30).** The original claim — "`semantic.rs` does not call `try_daemon_route`" — is now **FALSE**. Under "one warm path" (`TLDR-7xz`, BREAKING) `semantic` is **daemon-served** and routes through the daemon; the routing symbol was renamed `try_daemon_route` → `DaemonRoute` project-wide under ADR-10. With no daemon it returns `Error: daemon not started — run tldr daemon start` (exit 1) — verified live this re-audit — rather than computing locally. `--no-cache` and the on-disk embedding-cache toggle are **PARKED** in this version ("cold uncached search was removed"), so the old `cache_hit` / two-cache discussion is superseded. The backing store is now **`VectorStore`**, not `SemanticIndex` (`TLDR-zxb`). `--oneshot`/`--local` is the only sanctioned no-daemon compute path (behavior unverified this re-audit — out of scope for read-safe probes).
 
 **Hardcoded values in `semantic.rs:79,89-93`:**
 ```rust
@@ -262,9 +307,9 @@ let search_opts = IndexSearchOptions {
 - **Engine:** FastEmbed local embedding models (Arctic family from Snowflake). Index built per invocation: every function in the target path becomes one chunk; chunks are embedded; query is embedded; cosine similarity ranks results above `--threshold`, top `--top` returned.
 - **Chunk granularity is hardcoded to Function.** No class-level or file-level search mode.
 - **Cache architecture:** **Two distinct caches.** (1) On-disk embedding cache (`CacheConfig::default()`) — persists per-chunk embeddings; survives across invocations; toggleable via `--no-cache`. (2) The `cache_hit` field in the response is index-level (did we find a previously-built full index for this path), separate from the embedding cache.
-- **No daemon involvement.** Independent of `tldr daemon`. Even with a warm daemon, semantic still rebuilds its index.
+- **Daemon-served (corrected 2026-06-30).** The original "No daemon involvement — independent of `tldr daemon`; even with a warm daemon, semantic still rebuilds its index" is now **FALSE**. Under "one warm path" (`TLDR-7xz`) `semantic` serves from the warm daemon and **errors loudly when no daemon is running** (`Error: daemon not started — run tldr daemon start`, exit 1). `tldr daemon start` is now a prerequisite (or pass `--oneshot`/`--local`). There is no inline cold-index build on the query path anymore.
 - **First-invocation cost is high.** For Stock-Monitor's `backend/` (1397 chunks), the first index build takes seconds-to-minutes. Subsequent searches on the same path are sub-second.
-- **`--langs` is fragile.** Per source comments: only file extensions are accepted (`py`, `rs`, `ts`, ...); language names (`python`, `rust`) are silently dropped. Empirically verified (P13, P14): unknown values → 0 chunks indexed → empty results, no error.
+- **`--langs` is fragile.** ~~Per source comments: only file extensions are accepted (`py`, `rs`, `ts`, ...); language names (`python`, `rust`) are silently dropped. Empirically verified (P13, P14): unknown values → 0 chunks indexed → empty results, no error.~~ **PARKED (corrected 2026-06-30):** `--langs` is not available in this version of the binary; this bullet describes pre-`8e545bc` behavior.
 - **LLM cognitive load:** Bridges the vocabulary gap. When the agent knows the *concept* (`"billing logic"`, `"network retry"`, `"asset symbol lookup"`) but not the exact identifier, `semantic` finds the relevant function. `search` (BM25) would fail when the identifier diverges from natural-language terms.
 
 ---
@@ -286,7 +331,7 @@ let search_opts = IndexSearchOptions {
 ## Agent Synthesis
 
 > **How to use `tldr semantic`:**
-> Use when the agent knows the *concept* but not the exact identifier. Embeddings bridge the gap between natural language and code — `"payment retry logic"` will find `TransactionProcessor.with_backoff` even if neither word matches the other lexically. Default model `arctic-m`; default threshold 0.5; default top-10. Chunk granularity is hardcoded to function-level — no class/file/block search mode.
+> **Corrected 2026-06-30 (`8e545bc`):** `semantic` is now **daemon-served** ("one warm path"). Start a daemon first (`tldr daemon start`) or pass `--oneshot`/`--local`; with neither it fails loudly: `Error: daemon not started — run tldr daemon start` (exit 1). Use when the agent knows the *concept* but not the exact identifier. Embeddings bridge the gap between natural language and code — `"payment retry logic"` will find `TransactionProcessor.with_backoff` even if neither word matches the other lexically. Default model `snowflake-arctic-embed-m`; **default threshold now `0.0`** (top-N, no score cutoff — `TLDR-h27`); default top-10. `--langs`, `--no-cache`, and `--hybrid` are **PARKED** in this version.
 >
 > **Crucial Rules:**
 > - **`<QUERY>` is REQUIRED** — passing no args produces a clap error (exit 2).

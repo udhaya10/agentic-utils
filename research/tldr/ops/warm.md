@@ -1,19 +1,33 @@
 # Command: `tldr warm`
 
+> ⚠️ **Maintainer-facing internals — do not propagate.** The file and folder locations in this dossier (e.g. `crates/…`, `~/.tldr/…`, on-disk cache and state paths) — together with source-line citations and internal symbol names — exist here only to keep the dossier reproducible and auditable. **They must NOT appear in any other file.** No `SKILL.md`, tool card, `AGENTS.md`, or runbook may reference a file path, source line, or internal symbol taken from this dossier. Those files address `tldr` only through its CLI surface: subcommands, flags, output schema, exit codes, and recovery hints.
+
 ## Environment Pin
 
 | Field | Value |
 |---|---|
 | `tldr --version` | 0.4.0 |
-| Build features | `semantic` (verified; warm builds the call graph index, non-semantic for the index itself) |
-| Target repo | Stock-Monitor @ commit `e601869` (866 files, 38383 edges, 3 languages) |
-| Upstream `tldr-code` pinned to | local clone @ `6c4011a` (release v0.4.0) |
-| Daemon state at probe time | mixed (P01-P10 cold; P11 with daemon running) |
+| Build features | `semantic` (verified; warm builds the **call-graph / Salsa structural** index — World 1 only, NOT the BM25 or vector semantic index) |
+| Target repo | Stock-Monitor @ commit `e601869` (866 files, 38383 edges, 3 languages); re-audit probes against tldr-code (self) |
+| Upstream `tldr-code` pinned to | local clone @ `8e545bc` (2026-06-28, v0.4.0) — re-audit; original audit pinned to `6c4011a` (v0.4.0) |
+| Daemon state at probe time | not_running (re-audit probes used `--help` + `--oneshot` only; warm itself NOT run — concurrency policy). Original audit: mixed (P01-P10 cold; P11 with daemon running) |
+| Routing model | **ADR-10 no-silent-fallback** — daemon-capable commands require a running daemon; `--oneshot` (alias `--local`) is the only sanctioned local path. `warm --help` now advertises `--oneshot`, confirming warm participates in this model |
 | OS | darwin 25.2.0 |
-| Probe date | 2026-05-22 |
+| Probe date | 2026-06-30 (re-audit); original audit 2026-05-22 |
 
 Re-run all evidence via [`warm.probes/probe.sh`](./warm.probes/probe.sh).
 See also: [agent-oriented tool card](../../tool-cards/ops/warm.md).
+
+---
+
+## Re-audit 2026-06-30 — what changed since the 2026-05-22 audit
+
+This re-audit was done with **read-safe probes only** (`tldr warm --help`, plus `--oneshot`/ADR-10 probes on a sibling daemon-capable command). **`tldr warm` itself was NOT executed** — it has cache/process side effects and is concurrency-hazardous across parallel agents. Claims that could only be confirmed by actually running warm are labelled **"unverified this re-audit"** below and inline. Concrete deltas for THIS command:
+
+1. **`--oneshot` (alias `--local`) is now exposed on `warm`** (verified via `tldr warm --help`, 2026-06-30). Per **ADR-10 "no silent fallback"** (2026-06-27), daemon-capable commands require a running daemon by default and **fail loudly** when absent — the exact error (verified on the sibling `structure` command) is: `Error: daemon not running — start it with: tldr daemon start  (or run tldr structure --oneshot for a one-off local compute)`. `--oneshot` is the ONLY sanctioned way to compute locally without a daemon. This replaces the old "silent auto-fallback to local compute" mental model.
+2. **Async warm — immediate ack, no longer blocks (`TLDR-utj.7`, 2026-06-04).** Warm now returns an **IMMEDIATE acknowledgement** instead of blocking the caller (~30s on large repos) while the index builds. The synchronous `{ files, edges, languages, cache_path }` schema documented under "Cold mode" below reflects the **pre-2026-06-04 blocking behavior**; the current immediate-ack response shape is **unverified this re-audit** (warm not run). The old "warm blocks ~10-30s" performance claims are corrected inline.
+3. **warm populates ONLY the Salsa structural cache — World 1 (`per research/09 two-worlds`).** Warm warms the structural world consumed by `tree / structure / calls / dead / hubs / impact`. It does **NOT** warm **World 2 (BM25 `search`)** or **World 3 (vector `semantic`)**. The old "warm makes `search`/`semantic` 10-100× faster" and "daemon route warms `semantic_index`" claims are **stale** and corrected inline. `warm --help`'s own one-liner — "Pre-warm **call graph** cache for faster subsequent queries" — is consistent with World-1-only scope.
+4. **Routing symbol rename.** The standard analysis-command router was renamed `try_daemon_route` → `DaemonRoute` (ADR-10). Warm has historically used its OWN routing logic (`check_socket_alive` + `run_via_daemon`) rather than the shared router; whether warm was migrated onto `DaemonRoute` is **unverified this re-audit** (warm not run; not confirmed in source this pass). See Source Code Reality.
 
 ---
 
@@ -25,14 +39,18 @@ Pre-warm call graph cache for faster subsequent queries
 Usage: tldr warm [OPTIONS] [PATH]
 
 Arguments:
-  [PATH]                                       [default: .]
+  [PATH]                                       [default: .]  (Project root directory to warm)
 
 Options:
   -b, --background                             Run warming in background process
   -f, --format <FORMAT>                        [default: json]
   -l, --lang <LANG>
+      --oneshot                                Compute locally in-process instead of routing
+                                               through the daemon (ADR-10 no-silent-fallback).
+                                               [aliases: --local]   (added since 2026-05-22 audit)
   -q, --quiet  -v, --verbose  -h, --help
 ```
+> **Re-audit 2026-06-30:** the `--oneshot`/`--local` flag is NEW since the original audit. Verified verbatim from `tldr warm --help`. All other flags unchanged.
 
 ---
 
@@ -68,7 +86,7 @@ Spawns a child process and returns immediately.
 ```json
 { "status": "ok", "message": "Warmed: call_graph, structure, file_tree, semantic_index" }
 ```
-**WARMS FOUR CACHES, not just call graph** — uses the daemon's broader warmup capability.
+**Original audit said this "WARMS FOUR CACHES."** **Corrected 2026-06-30:** per `research/09 two-worlds`, `warm` populates ONLY the **Salsa structural cache (World 1)** — the world behind `tree / structure / calls / dead / hubs / impact`. It does **NOT** warm **World 2 (BM25 `search`)** or **World 3 (vector `semantic`)**. The literal daemon message string above (including the `semantic_index` token) is **unverified this re-audit** — warm was not run — and even if still emitted, it must NOT be read as "warm makes `tldr semantic` fast." Vector/BM25 indexes are built by `tldr embed` / search indexing, not `warm`.
 
 **Empty-result shape (P15 empty dir):**
 ```json
@@ -110,7 +128,7 @@ Exit 0. **`languages: ["unknown"]`** sentinel for empty/unrecognized dirs.
 
 ### Observations
 
-- **P01** — Cold warm at Stock-Monitor root: `files: 866, edges: 38383, languages: ["javascript", "python", "typescript"], cache_path: ".tldr/cache/call_graph.json"`. Exit 0. Builds the full call graph index. **PERFORMANCE:** ~10-15s on Stock-Monitor.
+- **P01** — Cold warm at Stock-Monitor root: `files: 866, edges: 38383, languages: ["javascript", "python", "typescript"], cache_path: ".tldr/cache/call_graph.json"`. Exit 0. Builds the full call graph index. **PERFORMANCE (original audit): ~10-15s on Stock-Monitor.** **Corrected 2026-06-30 (`TLDR-utj.7`, 2026-06-04):** async warm now returns an **IMMEDIATE ack** instead of blocking the caller while the index builds — the old "warm blocks ~10-30s" model is stale. The synchronous `files`/`edges` payload shown here is the **pre-2026-06-04 blocking shape**; the current immediate-ack response is **unverified this re-audit** (warm not run per concurrency policy).
 - **P02** — `tldr warm backend`: `files: 56, edges: 9116, languages: ["python"]`. Scoped to backend (Python only).
 - **P03** — **N/A.** PATH defaults to `.`.
 - **P04** — **BIZARRE ERROR:** `tldr warm /no/such/dir` → stderr `"Error: Read-only file system (os error 30)"`, exit `1`. **Source-comment note (warm.rs:110-115):** when path canonicalize fails, falls back to `cwd().join(self.path)`, which may resolve to a write-attempt at `/` (read-only). **Recovery hint:** verify PATH exists externally — the error is misleading.
@@ -120,7 +138,7 @@ Exit 0. **`languages: ["unknown"]`** sentinel for empty/unrecognized dirs.
 - **P08** — stderr `"Error: --format dot not supported by warm. ..."`, exit `1`.
 - **P09** — **DIFFERENT SCHEMA:** `--background` returns `{ status: "ok", message: "Warming cache in background..." }`. Spawns subprocess; CLI returns immediately. No `files`/`edges` reported.
 - **P10** — `-b` shorthand: identical to P09.
-- **P11** — **DAEMON ROUTE: warms 4 caches!** When daemon is running, warm goes through IPC: `{ status: "ok", message: "Warmed: call_graph, structure, file_tree, semantic_index" }`. **Daemon-route warms FOUR caches, not just call_graph** — broader warmup. Use this pattern: `tldr daemon start && tldr warm` to populate all caches.
+- **P11** — **DAEMON ROUTE (original audit: "warms 4 caches!").** When daemon is running, warm goes through IPC: `{ status: "ok", message: "Warmed: call_graph, structure, file_tree, semantic_index" }`. **Corrected 2026-06-30:** per `research/09 two-worlds`, warm populates ONLY the Salsa structural cache (World 1: `tree/structure/calls/dead/hubs/impact`). It does NOT warm World 2 (BM25 `search`) or World 3 (vector `semantic`). The `semantic_index` token in the message must NOT be read as "warm speeds up `tldr semantic`." This P11 message string is **unverified this re-audit** (warm not run).
 - **P12** — clap-style: `"error: invalid value 'brainfuck' for '--lang <LANG>': Unknown language: brainfuck"`, exit `2`.
 - **P13** — `-l python backend/providers`: scopes warming to Python files. `files: 4, edges: <N>, languages: ["python"]`.
 - **P14** — `-l typescript backend/providers` on Python project: 9 lines, SAME shape as default — `--lang` filter doesn't seem to change behavior for warm. Or it might filter; need verification on richer multi-lang dirs.
@@ -138,7 +156,7 @@ Exit 0. **`languages: ["unknown"]`** sentinel for empty/unrecognized dirs.
 - `crates/tldr-core/src/...` (call graph builder reused by other commands)
 - `crates/tldr-cli/src/output.rs:113` (`validate_format_for_command`)
 
-**Pinned to upstream commit:** `6c4011a` (release v0.4.0)
+**Pinned to upstream commit:** `8e545bc` (2026-06-28, v0.4.0) — re-audit. Original audit cited `6c4011a` (v0.4.0). Source-line citations below are from the original audit and were **not re-confirmed against `8e545bc`** this pass (warm not run; no fresh source read) — treat line numbers as approximate.
 
 **Argument struct:**
 ```rust
@@ -178,7 +196,7 @@ Reveals: when canonicalize fails (bad path), falls back to `cwd().join(self.path
 
 **Format validation:** confirmed at `crates/tldr-cli/src/output.rs:113-163` — `warm` is in neither `SARIF_SUPPORTED` nor `DOT_SUPPORTED`.
 
-**No `try_daemon_route`:** but warm has its OWN daemon-route logic (`check_socket_alive` + `run_via_daemon`). Different mechanism from the standard `try_daemon_route` used by analysis commands.
+**No `try_daemon_route`:** warm has its OWN daemon-route logic (`check_socket_alive` + `run_via_daemon`), distinct from the shared analysis-command router. **Re-audit 2026-06-30:** under ADR-10 the shared router was renamed `try_daemon_route` → `DaemonRoute`. Warm now exposes `--oneshot`/`--local` (verified via `--help`), so it participates in the ADR-10 model; however, whether warm was migrated off its bespoke `check_socket_alive` path onto `DaemonRoute` is **unverified this re-audit** (warm not run; source not re-read this pass). Do not assume the rename applies to warm's path without confirming in source.
 
 ---
 
@@ -187,9 +205,9 @@ Reveals: when canonicalize fails (bad path), falls back to `cwd().join(self.path
 - **Under the hood:** Three modes:
   1. **In-process (cold):** Walks the project tree, builds call graph (function → function edges), writes to `.tldr/cache/call_graph.json`.
   2. **--background:** Forks a subprocess that runs in-process logic; returns immediately.
-  3. **Daemon-running:** Sends IPC `WarmCommand` to the daemon, which builds the call graph AND warms 3 additional caches (structure, file_tree, semantic_index).
-- **Performance:** Cold ~10-15s on Stock-Monitor (866 files). Background returns instantly. Daemon mode similar to cold but populates more caches.
-- **LLM cognitive load:** **The canonical "prep step" before running multiple tldr queries.** Pair: `tldr daemon start && tldr warm` populates ALL caches; subsequent `tldr search`/`semantic`/etc. are 10-100× faster. Without warm, the first query is slow (cold) and subsequent queries vary.
+  3. **Daemon-running:** Sends IPC `WarmCommand` to the daemon, which warms the **Salsa structural cache (World 1)** — call graph plus the structure/file-tree structural views. **Corrected 2026-06-30:** this does NOT build World 2 (BM25 `search`) or World 3 (vector `semantic`) indexes — see `research/09 two-worlds`.
+- **Performance:** **Corrected 2026-06-30 (`TLDR-utj.7`):** warm now returns an **immediate ack** and builds asynchronously — the old "cold blocks ~10-15s" model is stale (foreground no longer blocks the caller for the full build). `--background` returns instantly (unchanged).
+- **LLM cognitive load:** The canonical "prep step" before running multiple **World-1 structural** queries (`tree/structure/calls/dead/hubs/impact`). **Corrected 2026-06-30:** the original claim that warm makes `tldr search`/`tldr semantic` "10-100× faster" is **stale** — warm does NOT touch the BM25 or vector worlds. To make `search` fast, the search index must be built; to make `semantic` fast, run `tldr embed` (separate from warm). Under ADR-10, structural commands additionally require a running daemon (or `--oneshot`) regardless of warm state.
 
 ---
 
@@ -197,12 +215,12 @@ Reveals: when canonicalize fails (bad path), falls back to `cwd().join(self.path
 
 - **User/Agent Goal:** populate the call graph cache (and optionally other caches via daemon) BEFORE running analysis queries, for predictable fast subsequent operations.
 - **When to choose this over similar tools:**
-  - Before running multiple analyses: `tldr daemon start && tldr warm` warms 4 caches.
-  - For CI pre-step: `tldr warm --background` to pre-build cache while other CI steps run.
-  - For single one-shot queries: skip warm; the underlying commands cold-build their own caches as needed.
+  - Before running multiple **World-1 structural** analyses (`structure/calls/dead/hubs/impact`): `tldr daemon start && tldr warm` pre-populates the Salsa structural cache. **Corrected 2026-06-30:** this warms World 1 only — NOT `search`/`semantic` (see `research/09 two-worlds`).
+  - For CI pre-step: `tldr warm --background` to pre-build the structural cache while other CI steps run.
+  - For single one-shot queries: under **ADR-10**, daemon-capable commands no longer silently cold-build — they require a running daemon or an explicit `--oneshot`/`--local`. Skipping warm is fine, but you must still satisfy the daemon/`--oneshot` requirement.
 - **Prerequisites (composition):**
   - PATH must be a directory (P16/P17 reject single files with raw OS error).
-  - For full multi-cache warming, start daemon first (`tldr daemon start && tldr warm`).
+  - For structural (World-1) cache warming, start daemon first (`tldr daemon start && tldr warm`). To make `search`/`semantic` fast, build their indexes separately (`tldr embed` for semantic) — warm does not.
   - For CI: use `--background` to overlap with other prep steps.
 
 ---
@@ -210,7 +228,7 @@ Reveals: when canonicalize fails (bad path), falls back to `cwd().join(self.path
 ## Agent Synthesis
 
 > **How to use `tldr warm`:**
-> Call-graph cache pre-warmer. `tldr warm [PATH]` returns JSON in one of THREE schemas based on mode: **Cold** (no daemon): `{ status, files, edges, languages, cache_path }`. **`--background`**: `{ status, message: "Warming cache in background..." }` and spawns subprocess. **Daemon-running**: `{ status, message: "Warmed: call_graph, structure, file_tree, semantic_index" }` — IPC route that warms FOUR caches, not just call_graph! Default JSON; `-f text` for human display; `-f compact` for one-line; `sarif`/`dot` rejected. Exit codes: 0 ok, 1 path-not-found (BIZARRE "Read-only file system" error) / single-file / format-reject, 2 bad-lang.
+> Call-graph / **World-1 structural** cache pre-warmer. `tldr warm [PATH]` returns JSON in one of THREE schemas based on mode: **Cold** (no daemon): `{ status, files, edges, languages, cache_path }`. **`--background`**: `{ status, message: "Warming cache in background..." }` and spawns subprocess. **Daemon-running**: `{ status, message: "Warmed: call_graph, structure, file_tree, semantic_index" }` — IPC route. **Corrected 2026-06-30:** warm populates ONLY the Salsa structural cache (World 1: `tree/structure/calls/dead/hubs/impact`); it does NOT warm World 2 (BM25 `search`) or World 3 (vector `semantic`), so the `semantic_index` token in that message is not a "semantic search is now fast" signal. Also, warm now returns an **immediate ack** (async, `TLDR-utj.7`) rather than blocking ~30s. `--oneshot`/`--local` is now exposed (ADR-10). Default JSON; `-f text` for human display; `-f compact` for one-line; `sarif`/`dot` rejected. Exit codes: 0 ok, 1 path-not-found (BIZARRE "Read-only file system" error) / single-file / format-reject, 2 bad-lang. (Cold-mode `files`/`edges` payload and exact ack shape **unverified this re-audit** — warm not run.)
 >
 > **Crucial Rules:**
 > - **THREE DISTINCT OUTPUT SCHEMAS based on run mode.** Cold (full WarmOutput with files/edges/languages/cache_path); `--background` (just `{ status, message }`); daemon-running (IPC route, `{ status, message: "Warmed: ..." }`). **Agents schema-validating must branch on mode.**
