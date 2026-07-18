@@ -8,7 +8,7 @@ metadata:
   author: "udhaya10"
   repository: "udhaya10/tldr-agent-skills"
   tldr.cli-version: "0.4.0"
-  tldr.research-commit: "pending-init-2026-07-18"
+  tldr.research-commit: "4c0d3bd"
   tldr.commands-wrapped: "cache, daemon status, stats, doctor"
 ---
 
