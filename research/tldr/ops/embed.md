@@ -17,6 +17,32 @@
 
 ---
 
+## Re-audit 2026-07-18 — refuse message VERIFIED live
+
+> **Binary pin:** same as init dossier (`3c8e6837…`).
+
+### Live refuse (daemon owns project)
+
+```text
+Error: a tldr daemon owns this project's index (<project>) and builds it for you — standalone `tldr embed` here would be a second writer of the same store (rebuild livelock / cache race).
+
+Instead:
+  • run `tldr warm <path>` to (re)build the index via the daemon, or
+  • `tldr daemon stop` first if you really want a one-off local build.
+```
+
+Exit code **1**. Captured in `init.probes/04-embed-refuse-while-daemon.txt` (same session as init probes).
+
+### Agent guidance (updated)
+
+- **Interactive projects:** prefer `tldr init` (daemon + warm-if-cold). Do not call `embed` while daemon is up.
+- **If daemon already up:** `tldr warm <path>` for index rebuild — not embed.
+- **Offline/CI without daemon:** `tldr embed <path>` remains valid standalone builder.
+- Help text may still lag product wording (`tldr init`); refuse stderr is authoritative.
+
+
+---
+
 ## Re-audit 2026-06-30 — what changed since the 2026-05-28 audit
 
 Re-verified against `tldr embed --help` ONLY (per concurrency rules, no actual embed/index build was run this re-audit). The `embed` subcommand still generates code-chunk embeddings, but its CLI surface and routing model changed materially since the original audit. Concrete deltas for THIS command:

@@ -1,14 +1,14 @@
 ---
 name: tldr-runtime
-description: Diagnose tldr's runtime state — daemon health, Salsa cache counters, on-disk cache size, token-savings telemetry, and environment checks. Reach for this when tldr feels slow, when checking whether the daemon is running, or when inspecting cache health. NOT for starting, stopping, warming, or embedding — that lifecycle is handled by a supervisor if one is installed, else via `tldr daemon start`. Triggers on "is the daemon running", "why is tldr slow", "check tldr cache", "tldr stats", "tldr doctor".
+description: Diagnose tldr's runtime state — daemon health, Salsa cache counters, on-disk cache size, token-savings telemetry, and environment checks. Reach for this when tldr feels slow, when checking whether the daemon is running, or when inspecting cache health. If the daemon is missing, prefer `tldr init` for project bring-up or use `tldr daemon start -p "$(pwd)"` for a session. Triggers on "is the daemon running", "why is tldr slow", "check tldr cache", "tldr stats", "tldr doctor".
 allowed-tools: [Bash]
 compatibility: "Requires tldr-code CLI v0.4.0+. Tested on darwin and linux."
 metadata:
-  version: "2.0.0"
+  version: "2.1.0"
   author: "udhaya10"
   repository: "udhaya10/tldr-agent-skills"
   tldr.cli-version: "0.4.0"
-  tldr.research-commit: "a025973"
+  tldr.research-commit: "pending-init-2026-07-18"
   tldr.commands-wrapped: "cache, daemon status, stats, doctor"
 ---
 
@@ -18,9 +18,9 @@ metadata:
 
 Use this skill whenever the **subject is tldr itself**, not the code under analysis. The intent space: checking daemon health, inspecting Salsa cache counters, viewing on-disk cache size, surfacing token-savings telemetry, and verifying the local toolchain environment.
 
-This is the **diagnostics skill**. It tells you whether tldr's infrastructure is healthy — it does not itself manage lifecycle. Under **ADR-10**, daemon-capable commands require a running daemon; that lifecycle is handled either by a supervisor (e.g. `tldr-ctl`) if one is installed, or directly via `tldr daemon start`.
+This is the **diagnostics skill**. It tells you whether tldr's infrastructure is healthy — it does not itself manage lifecycle. Under **ADR-10**, daemon-capable commands require a running daemon.
 
-**If the daemon is not running** and no supervisor manages it, start one for the session (`tldr daemon start -p "$(pwd)"`) or run individual commands with the global `--oneshot` (alias `--local`) flag. If a supervisor is in use, it will bring the daemon back automatically.
+**If the daemon is not running**, prefer idempotent `tldr init` for project lifecycle bring-up. Alternatively, start one for the session (`tldr daemon start -p "$(pwd)"`) or run individual commands with the global `--oneshot` (alias `--local`) flag. Init queues warming, including the semantic index; do not chain `tldr warm` after every init.
 
 If you're trying to analyze, search, trace, or audit code → leave for the appropriate sibling skill. If you're trying to diagnose tldr itself → you're in the right place.
 
@@ -46,7 +46,7 @@ tldr daemon status -p "$(pwd)"
 
 - **Running with non-zero Salsa counters** → daemon is live and routing commands, ~35x speedup active
 - **Running but Salsa counters are 0/0** → daemon is up but no commands have routed through it yet. This is normal at the start of a session — run a graph-traversal command like `tldr dead .` to generate traffic, then re-check
-- **Not running** → no daemon is up. If a supervisor (`tldr-ctl`) manages this project it will restart one; otherwise start it yourself (`tldr daemon start -p "$(pwd)"`) or use `--oneshot` per command. Under ADR-10, daemon-capable commands fail loudly until one is running.
+- **Not running** → no daemon is up. Run `tldr init` for project bring-up, start a session daemon with `tldr daemon start -p "$(pwd)"`, or use `--oneshot` per command. Under ADR-10, daemon-capable commands fail loudly until one is running.
 
 ## Warm health test
 
@@ -62,25 +62,15 @@ tldr dead .
 
 ## Three performance worlds
 
-tldr-code has three independent performance worlds. Their caches are held by the daemon (and kept warm by a supervisor such as `tldr-ctl` if one is running):
+tldr-code has three independent performance worlds. Init starts the daemon and queues its warm job:
 
 | World | Commands | Cache | Notes |
 |-------|----------|-------|------------|
-| **Graph traversal (Salsa)** | `calls`, `dead`, `hubs`, `impact`, `whatbreaks`, `slice`, `tree`, `structure` | Salsa cache | Daemon builds on demand; `tldr warm` can pre-populate. A supervisor may keep it warm. |
+| **Graph traversal (Salsa)** | `calls`, `dead`, `hubs`, `impact`, `whatbreaks`, `slice`, `tree`, `structure` | Salsa cache | Daemon builds on demand; init queues warm. `tldr warm <path>` is an expert force-rebuild command, not a per-session requirement. |
 | **BM25 text search** | `search` | None — rescans all files at query time | Scales with file count; computes locally. |
-| **Vector semantic search** | `semantic`, `similar` | Vector index (built via `tldr embed`) | Daemon-served ("one warm path"): with no daemon, `semantic` errors instead of building inline. |
+| **Vector semantic search** | `semantic`, `similar` | Vector index | Daemon warm after init builds and serves it; status may report `semantic_index` as `building`. Standalone `tldr embed` is refused while the daemon owns the project. |
 
-**If `search` is slow** (e.g. ~5s on a 171-file repo), scope to a subdirectory — warming won't help. **If `semantic` errors or returns nothing**, ensure a daemon is running (`tldr daemon start -p "$(pwd)"`) and its vector index has warmed — a supervisor (`tldr-ctl status`) may still be building it.
-
-**Verified embed benchmarks** (Stock-Monitor, 373 meaningful source files / ~176K LOC, Apple Silicon ARM64):
-
-| Scope | Chunks | Model | First-run time |
-|---|---|---|---|
-| `.` (full repo incl. dist artifacts) | 17,188 | arctic-m | **36.46 min** |
-| `backend/` only | 1,397 | arctic-m | ~3 min (est.) |
-| `webui/src/` only | ~2,000 | arctic-m | ~4 min (est.) |
-
-After the index is built, subsequent `tldr semantic` queries complete in **~260 ms**. Re-running `tldr embed` on an unchanged path completes in **~2.5 seconds** (all cache hits).
+**If `search` is slow** (e.g. ~5s on a 171-file repo), scope to a subdirectory — warming won't help. **If `semantic` errors or returns nothing**, run `tldr daemon status -p "$(pwd)"`; bring up a missing daemon with `tldr init` and poll while `semantic_index` is `building`.
 
 ## Tool reference
 
@@ -122,7 +112,7 @@ tldr cache stats [--project <path>]
 **When NOT to use**: As a remedy for "my query feels stale." The right diagnostic is `tldr daemon status -p "$(pwd)"` to check Salsa counters, not `cache stats`.
 
 **Footguns**:
-- `tldr cache clear` is destructive — it triggers a ~10× slowdown on every subsequent query while the on-disk store rebuilds from scratch. **Do not run `cache clear` unless the user explicitly asks for it.** If the user suspects stale cache, the supervisor will handle re-warming automatically.
+- `tldr cache clear` is destructive — it triggers a ~10× slowdown on every subsequent query while the on-disk store rebuilds from scratch. **Do not run `cache clear` unless the user explicitly asks for it.** The daemon rebuilds on demand; use expert `tldr warm <path>` only for a deliberate force rebuild.
 - `cache clear` returns exit 0 with `"No cache directory found"` on a bad path — a wrong directory looks identical to a successful wipe.
 
 ---
@@ -165,10 +155,10 @@ tldr doctor [--install <LANG>]
 
 ## Common mistakes
 
-- **Trying to start, stop, warm, or embed from this skill.** This is the diagnostics skill — lifecycle lives elsewhere. If the daemon isn't running, a supervisor (`tldr-ctl`) restarts it when one manages the project; otherwise start it directly with `tldr daemon start -p "$(pwd)"` (or use `--oneshot` per command).
+- **Treating diagnostics as a lifecycle manager.** This skill diagnoses runtime state. If the daemon is missing, use `tldr init` for project lifecycle, `tldr daemon start -p "$(pwd)"` for a session, or `--oneshot` per command.
 - **Using bare `tldr daemon status` or `--project .` when multiple daemons are running.** With >1 daemon in the registry, both fail with "multiple daemons running (N); use --project <abs-path>." Always use `tldr daemon status -p "$(pwd)"`.
-- **Reaching for `tldr cache clear` when you suspect stale cache.** Clear is destructive and triggers a ~10× slowdown. The daemon re-warms on demand (a supervisor keeps it warm if present); if you must intervene, restart the daemon (`tldr daemon stop && tldr daemon start`) rather than clearing the cache.
-- **Expecting `tldr warm` to speed up `search` or `semantic`.** Warm builds the Salsa call graph cache, which powers ONLY graph-traversal commands. `search` runs BM25 over all files at query time (e.g. ~5s for 171 files). `semantic` is daemon-served ("one warm path"): it reads the daemon's warm vector index and errors (`Error: daemon not started — run tldr daemon start`) when no daemon is running — it no longer builds or cold-starts inline per call. Check readiness via `tldr daemon status` (the `semantic_index` state) or `tldr-ctl status`.
+- **Reaching for `tldr cache clear` when you suspect stale cache.** Clear is destructive and triggers a ~10× slowdown. The daemon rebuilds on demand; use expert `tldr warm <path>` only when a force rebuild is actually needed.
+- **Running `tldr warm` after every init or using standalone embed beside a daemon.** Init already queues daemon warming for structural and semantic indexes. Poll `tldr daemon status -p "$(pwd)"` while `semantic_index` is `building`; `tldr embed` refuses when the daemon owns the project.
 - **Expecting Salsa hit/miss counters from `tldr cache stats` when the daemon is down.** Salsa counters only appear when the daemon is running.
 - **Reading an empty `tldr stats` as a configuration problem in v0.4.0.** In v0.4.0, `tldr stats` always returns empty — this is an upstream bug, not a setup issue.
 - **Using `tldr doctor` to fix a per-call `diagnostics` failure.** When `tldr diagnostics` exits 60, it already prints the exact install hint. Reach for `doctor` only for the full multi-language status board.
@@ -177,5 +167,4 @@ tldr doctor [--install <LANG>]
 ## See also
 
 - **`tldr-setup-check`** — full installation diagnostic (version, semantic support, language analyzers, AGENTS.md hash injection). This skill (`tldr-runtime`) checks daemon and cache health; `tldr-setup-check` checks the broader installation.
-- **`tldr-cli-demon`** (`tldr-ctl`) — an optional supervisor that can manage the daemon lifecycle (start/stop, warm, embed) when installed. See [tldr-cli-demon](https://github.com/udhaya10/tldr-cli-demon).
 - The 13 other tldr-* skills — what to USE tldr for once the runtime is healthy.

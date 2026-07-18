@@ -8,7 +8,29 @@
 > tldr-code v0.4.0) and their outputs are captured in the `.probes/` directories
 > alongside the dossiers. Probe types: `happy` = working/verified, `failure` = error case.
 >
-> **Re-audit 2026-07-01:** `embed` now REFUSES standalone work when a daemon owns the store, and `--include-vectors` was removed (see P16, struck below). `warm` returns an immediate async ack (no longer blocks ~30s) and warms only the structural World-1 cache. The global `--oneshot`/`--local` flag is available on daemon-capable commands. See each command's tool card.
+> **Re-audit 2026-07-01:** `embed` now REFUSES standalone work when a daemon owns the store, and `--include-vectors` was removed (see P16, struck below). `warm` returns an immediate async ack (no longer blocks ~30s). The global `--oneshot`/`--local` flag is available on daemon-capable commands. See each command's tool card.
+>
+> **Re-audit 2026-07-18 (HARD PROBED):** New command **`tldr init` / `tldr init --remove`** (project lifecycle). Daemon WarmJob after start/init also drives **semantic_index** (`building` observed live) — do not claim warm is graph-only when daemon-routed. Blessed interactive bring-up is `tldr init`, not `daemon start && warm`. See `init.md` dossier + probes.
+
+---
+
+## `tldr init`
+
+**Canonical syntax (from `tldr init --help`):**
+```
+tldr init [OPTIONS]
+```
+
+| # | Command | Type |
+|---|---------|------|
+| P01 | `tldr init -p <project>` | happy — daemon running, warm queued |
+| P02 | `tldr init -p <project>` (second time) | happy — idempotent refresh |
+| P03 | `tldr init --remove -p <project>` | happy — teardown |
+| P04 | `tldr init -p /no/such/path` | failure — path does not exist (exit 1) |
+| P05 | `tldr init -p <project> --format text` | happy — text summary + log paths |
+| P06 | `tldr embed <project>` while daemon up after init | failure — daemon owns store (see embed) |
+
+> **Note**: Prefer `tldr init` over manual `tldr daemon start` + `tldr warm` for interactive projects. `--remove` keeps config/cache/logs.
 
 ---
 

@@ -21,6 +21,17 @@ See also: [agent-oriented tool card](../../tool-cards/ops/daemon.md).
 
 ---
 
+## Re-audit 2026-07-18 — project lifecycle command `tldr init`
+
+> Companion command **`tldr init` / `tldr init --remove`** (dossier: [`init.md`](./init.md)) is now the **blessed interactive** way to install a per-project LaunchAgent (macOS) and ensure the daemon is running. Low-level `tldr daemon start|stop|status` remain valid power-user / script surfaces.
+>
+> **tldr-ctl is no longer part of the recommended path** (removed from default installs). Do not document tldr-ctl as required.
+>
+> After `daemon start` / init, the daemon **queues warm-if-cold** (see warm.md 2026-07-18). Status may show `semantic_index.state: building` immediately.
+
+
+---
+
 ## Re-audit 2026-06-30 — what changed since the 2026-05-22 audit
 
 The real daemon landed in `tldr-code` on **2026-05-30** (`feat(daemon): add daemon support with registry, IPC, and observability`) — *after* this dossier's original audit — and then changed substantially through 2026-06-28. The subcommand surface (`start/stop/status/list/query/notify`) is unchanged, but the **operating model and `status` schema did change**. Deltas captured this re-audit:
@@ -31,7 +42,7 @@ The real daemon landed in `tldr-code` on **2026-05-30** (`feat(daemon): add daem
 4. **`-q` no longer blanks the result** (2026-06-30, `TLDR-3bk`): `daemon status|list` and `cache stats` previously emitted **0 bytes** under `-q`. Now JSON/Compact always emit the payload; `-q` only suppresses human-readable Text. The old P26/Crucial-Rule claim ("`-q` TRULY suppresses output") is **corrected** below.
 5. **In-daemon filesystem watcher** (2026-06-03, `TLDR-ac0.2`) + per-file delta re-index on `notify` (`TLDR-t8f`); semantic served via **one warm path** (2026-06-04, `TLDR-7xz`, breaking) and `embed` refuses standalone work when a daemon owns the store (`876ecd7`).
 
-A separate companion supervisor binary, **`tldr-ctl`** (TypeScript, on `PATH` at `~/.local/bin/tldr-ctl`), can own the daemon lifecycle in some installs. It is OUT OF SCOPE for this dossier — this dossier documents only the `tldr` CLI's own daemon surface. Where both exist, `tldr daemon start` and `tldr-ctl init` are alternate front-ends to the same daemon.
+A separate companion supervisor binary **`tldr-ctl`** existed historically; it is **deprecated / not recommended**. Project lifecycle is **`tldr init`** (LaunchAgent + daemon). This dossier still documents the low-level `tldr daemon *` surface.
 
 **Grouping note:** Per `05_OMITTED_COMMANDS_RATIONALE.md` §3, the 6 subcommands (start, stop, status, list, query, notify) are documented under a SINGLE `daemon` entry in the SKILL.md. This dossier covers the whole family.
 

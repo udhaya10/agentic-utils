@@ -96,7 +96,7 @@ bd close <id>         # Complete work
 - If push fails, resolve and retry until it succeeds
 <!-- END BEADS INTEGRATION -->
 
-<!-- BEGIN TLDR-AGENT-SKILLS hash:303bbc5f -->
+<!-- BEGIN TLDR-AGENT-SKILLS hash:9bc88976 -->
 ## tldr-code — Code Exploration Rules
 
 This project has **tldr-code** installed. Agents MUST use `tldr` commands and `tldr-*` skills for all codebase exploration — not shell tools.
@@ -111,14 +111,18 @@ tldr daemon status -p "$(pwd)"
 
 Then:
 
-- **A daemon is running** — or a supervisor (e.g. `tldr-ctl`) keeps one alive for this project — → do nothing; just run your commands, they route through it automatically.
-- **No daemon is running** → either start one for the session:
+- **A daemon is running** → do nothing; just run your commands, they route through it automatically.
+- **No daemon is running** → prefer idempotent project bring-up:
+  ```bash
+  tldr init
+  ```
+  Alternatively, start one for the session:
   ```bash
   tldr daemon start -p "$(pwd)"
   ```
   or add the global `--oneshot` (alias `--local`) flag for a single one-off local run, e.g. `tldr --oneshot structure .`.
 
-Prefer a persistent daemon for multi-command sessions (it caches across calls); use `--oneshot` for isolated one-offs. Don't warm or embed by hand — the structural cache builds on demand and the vector index is managed for you (by the daemon, or a supervisor if present).
+Prefer `tldr init` for project lifecycle and a persistent daemon for multi-command sessions; use `--oneshot` for isolated one-offs. Init queues daemon warming, including the semantic index, so do not run `tldr warm` every session. `tldr warm <path>` remains an expert force-rebuild command.
 
 ### Rule: do NOT use shell tools for code exploration
 
@@ -152,17 +156,17 @@ When the user's request matches any of these intents, load the corresponding ski
 
 ### Rule: understand the three performance worlds before choosing a command
 
-tldr-code has three independent performance worlds. Their caches are held by the daemon (and kept warm by a supervisor such as `tldr-ctl` if one is running):
+tldr-code has three independent performance worlds. Init starts the daemon and queues its warm job:
 
 | World | Commands | Cache | Notes |
 |-------|----------|-------|------------|
-| **Graph traversal (Salsa)** | `calls`, `dead`, `hubs`, `impact`, `whatbreaks`, `slice`, `tree`, `structure` | Salsa cache | Daemon builds it on demand; `tldr warm` can pre-populate it. A supervisor may keep it warm. |
+| **Graph traversal (Salsa)** | `calls`, `dead`, `hubs`, `impact`, `whatbreaks`, `slice`, `tree`, `structure` | Salsa cache | Daemon builds on demand; init queues warm. Use `tldr warm <path>` only for an expert force rebuild. |
 | **BM25 text search** | `search` | None — rescans all files at query time | Scales with file count; computes locally. |
-| **Vector semantic search** | `semantic`, `similar` | Vector index (built via `tldr embed`) | Daemon-served ("one warm path"): with no daemon, `semantic` errors instead of building inline. |
+| **Vector semantic search** | `semantic`, `similar` | Vector index | Init's daemon warm builds and serves it; `semantic_index` may report `building`. Standalone `tldr embed` refuses while the daemon owns the project. |
 
 **Warm health check**: once a daemon is up, `tldr dead .` returning fast (25ms on a small project, ~1s on a large one) means the Salsa cache is live. Do NOT use `tldr search` as a warm health check — it bypasses Salsa entirely.
 
-**If `search` is slow** (e.g. ~5s on a 171-file repo), scope to a subdirectory — warming won't help. **If `semantic` errors or returns nothing**, ensure a daemon is running (`tldr daemon start -p "$(pwd)"`) and its vector index has warmed — a supervisor (`tldr-ctl status`) may still be building it.
+**If `search` is slow** (e.g. ~5s on a 171-file repo), scope to a subdirectory — warming won't help. **If `semantic` errors or returns nothing**, run `tldr daemon status -p "$(pwd)"`; use `tldr init` if the daemon is missing and poll while `semantic_index` is `building`.
 
 ### Allowed exceptions
 

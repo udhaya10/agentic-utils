@@ -87,6 +87,8 @@ The commands are grouped logically by the agent skill they will eventually power
 * [deps](./tldr/ops/deps.md)
 * [diff](./tldr/ops/diff.md)
 * [doctor](./tldr/ops/doctor.md)
+* [embed](./tldr/ops/embed.md)
+* [init](./tldr/ops/init.md) — **project lifecycle** (`tldr init` / `--remove`), probed 2026-07-18
 * [stats](./tldr/ops/stats.md)
 * [surface](./tldr/ops/surface.md)
 * [todo](./tldr/ops/todo.md)

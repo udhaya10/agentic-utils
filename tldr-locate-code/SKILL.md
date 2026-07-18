@@ -4,12 +4,12 @@ description: Locate code in a project — find functions, classes, or symbols yo
 allowed-tools: [Bash]
 compatibility: "Requires tldr-code CLI v0.4.0+. Tested on darwin and linux."
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
   author: "udhaya10"
   repository: "udhaya10/tldr-agent-skills"
   tldr.cli-version: "0.4.0"
-  tldr.research-commit: "a025973"
-  tldr.commands-wrapped: "search, semantic, similar, dice, context, embed"
+  tldr.research-commit: "pending-init-2026-07-18"
+  tldr.commands-wrapped: "search, semantic, similar, dice, context"
 ---
 
 # tldr-locate-code
@@ -37,7 +37,7 @@ The discriminator is **what you already have going in**, not what you want out.
 | One example function or file | Other functions/files that are like it | `tldr similar` |
 | Two specific functions or files | A single number scoring how alike they are | `tldr dice` |
 | A function name + its callees as one bundle | An LLM-ready markdown pack to hand to another model | `tldr context` |
-| Stale or cold vector index before semantic/similar | Ensure a daemon is running with a warm vector index (`semantic` is daemon-served) | `tldr daemon status` / `tldr embed` |
+| Cold vector index before semantic/similar | Initialize the project and inspect daemon-managed readiness | `tldr init` / `tldr daemon status -p "$(pwd)"` |
 
 **Default: `tldr search` first, always — if you have any token to anchor on.** It's the cheapest, fastest, most deterministic. Sub-second on most repos, no model inference, no embedding cache to warm. Escalate only when search returns empty AND you genuinely have no shared vocabulary with the codebase.
 
@@ -127,22 +127,18 @@ tldr similar <file> [-F <function>] [-n <top>] [-t <threshold>] [-p <ABSOLUTE_PA
 
 ---
 
-### `tldr embed` — vector embedding cache (daemon-served)
+### Semantic-index readiness
 
-`tldr semantic`/`similar` are daemon-served ("one warm path"): they read a warm vector index rather than embedding inline. Prefer letting the index be managed for you — if a supervisor (`tldr-ctl`) runs it keeps the index current, and when a daemon owns the store standalone `tldr embed` is refused anyway. Otherwise you can build it once with `tldr embed <path>`.
+`tldr semantic`/`similar` are daemon-served: they read the daemon's vector index rather than embedding inline. Bring up the project with idempotent `tldr init`; init queues warming for both structural and semantic indexes. Do not chain a per-session `tldr warm`.
 
 **Check readiness**:
 ```bash
 tldr daemon status -p "$(pwd)"    # inspect "semantic_index": warm / building / cold
-# or, if a supervisor manages this project:
-tldr-ctl status
 ```
 
-If the index is still building, wait and re-check. With no daemon at all, `tldr semantic` errors `Error: daemon not started — run tldr daemon start`.
+If the index is still building, wait and re-check. With no daemon, run `tldr init` or start a session daemon with `tldr daemon start -p "$(pwd)"`. Standalone `tldr embed` refuses while the daemon owns the project. `tldr warm <path>` is reserved for an expert force rebuild.
 
-> **Two caches, two commands**: `tldr warm` pre-populates the Salsa structural cache; `tldr embed` builds the vector embedding cache. They are independent — and under "one warm path" `semantic`/`similar` are served from the daemon's warm vector index, not built on demand.
-
-**Killer detail**: `--langs` accepts comma-separated file **extensions** (`py,rs,ts`), NOT language names — passing `--langs python` silently drops the filter and embeds all files.
+> **Daemon-owned indexes:** init's warm job includes `semantic_index`. Do not direct agents to standalone embed while that daemon owns the project.
 
 ---
 
@@ -201,7 +197,7 @@ tldr context <entry-function> [path] [-l <lang>] [-d <depth>] [--include-docstri
 
 ## Common mistakes
 
-- **Getting stale results from `tldr semantic` or `tldr similar` after heavy edits.** The vector cache goes stale after refactors or merges. The supervisor refreshes it periodically, but if results seem wrong immediately after large changes, check `tldr-ctl status` to confirm the embed cycle has run.
+- **Getting stale results from `tldr semantic` or `tldr similar` after heavy edits.** Check `tldr daemon status -p "$(pwd)"`. If an expert force rebuild is needed, use `tldr warm <path>`; do not run standalone embed while the daemon owns the project.
 - **Reaching for `tldr semantic` first because it sounds smarter.** Semantic is slower, less deterministic, and worse than search whenever any shared vocabulary exists. Use semantic only when query terms genuinely don't appear in the codebase ("billing logic" might map to `ChargeProcessor.run`).
 - **Reaching for the wrong skill entirely.** If you ALREADY have a function name (not just an intent), `tldr-understand-function` is usually the right skill — running search/semantic to find code you already know about wastes the call. If you have a known symbol and want every USE site, `tldr-trace-relationships` is the right skill (search returns ranked function cards, not a flat use-site list).
 - **Using `tldr similar` with relative `-p`.** Always pass absolute paths or omit `-p` entirely. The smart-path fallback only kicks in for the literal default `.`; any other relative path returns "no indexed chunks found."

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "template_version": 1,
+  "project": "/private/tmp/tldr-dossier-probe2-bpJOde",
+  "label": "com.parcadei.tldr-daemon.tldr-dossier-probe2-bpjode-bb4d1e5a",
+  "plist_path": "/Users/udhayakumar/Library/LaunchAgents/com.parcadei.tldr-daemon.tldr-dossier-probe2-bpjode-bb4d1e5a.plist",
+  "tldr_bin": "/Users/udhayakumar/.local/bin/tldr",
+  "platform": "macos-launchd",
+  "logs": {
+    "stdout": "/Users/udhayakumar/Library/Logs/tldr/tldr-dossier-probe2-bpjode-bb4d1e5a.out.log",
+    "stderr": "/Users/udhayakumar/Library/Logs/tldr/tldr-dossier-probe2-bpjode-bb4d1e5a.err.log",
+    "daemon": "/private/tmp/tldr-dossier-probe2-bpJOde/.tldr/daemon.log"
+  },
+  "installed_at": "2026-07-18T08:54:57.940376+00:00"
+}

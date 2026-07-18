@@ -1,0 +1,14 @@
+{
+  "status": "ok",
+  "action": "remove",
+  "project": "/private/tmp/tldr-dossier-probe-63q86P",
+  "label": "com.parcadei.tldr-daemon.tldr-dossier-probe-63q86p-dbae46f4",
+  "plist_path": "/Users/udhayakumar/Library/LaunchAgents/com.parcadei.tldr-daemon.tldr-dossier-probe-63q86p-dbae46f4.plist",
+  "daemon": "stopped",
+  "logs": {
+    "stdout": "/Users/udhayakumar/Library/Logs/tldr/tldr-dossier-probe-63q86p-dbae46f4.out.log",
+    "stderr": "/Users/udhayakumar/Library/Logs/tldr/tldr-dossier-probe-63q86p-dbae46f4.err.log",
+    "daemon": "/private/tmp/tldr-dossier-probe-63q86P/.tldr/daemon.log"
+  },
+  "message": "service removed; config/cache/logs retained (delete manually to purge)"
+}

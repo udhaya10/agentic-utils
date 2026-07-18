@@ -1,0 +1,5 @@
+Error: a tldr daemon owns this project's index (/private/tmp/tldr-dossier-probe-63q86P) and builds it for you — standalone `tldr embed` here would be a second writer of the same store (rebuild livelock / cache race).
+
+Instead:
+  • run `tldr warm /tmp/tldr-dossier-probe-63q86P` to (re)build the index via the daemon, or
+  • `tldr daemon stop` first if you really want a one-off local build.

@@ -1,15 +1,15 @@
 ---
 name: tldr-setup-check
-description: Diagnose tldr-code installation and surface underuse. Checks installed version against latest GitHub release, semantic-search availability, daemon state, language analyzer support, and cumulative token savings. Also serves as orientation for LLMs unfamiliar with tldr-code. Triggers on "tldr is not working", "is tldr installed", "what version of tldr do I have", "tldr is slow", "is semantic search available", "how much has tldr saved me", "is my tldr setup right", "tldr doesn't seem to work", or any context where the LLM/user is encountering tldr for the first time. For daemon/cache health diagnostics, refer to tldr-runtime. Lifecycle (start/stop/warm/embed) is handled by a supervisor if installed, else via `tldr daemon start`; `--oneshot` runs a command locally.
+description: Diagnose tldr-code installation and surface underuse. Checks installed version, project initialization, semantic-search readiness, daemon state, language analyzers, and telemetry. Also orients LLMs unfamiliar with tldr-code. First-time project setup uses `tldr init`; `--oneshot` runs an analysis command locally. Triggers on "tldr is not working", "is tldr installed", "is my tldr setup right", or any first encounter with tldr. For daemon/cache health diagnostics, refer to tldr-runtime.
 allowed-tools: [Bash]
 compatibility: "Requires tldr-code CLI v0.4.0+. Tested on darwin and linux. Version-check step needs curl + network."
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
   author: "udhaya10"
   repository: "udhaya10/tldr-agent-skills"
   tldr.cli-version: "0.4.0"
-  tldr.research-commit: "a025973"
-  tldr.commands-wrapped: "--version, doctor, daemon status, stats, semantic (probe)"
+  tldr.research-commit: "pending-init-2026-07-18"
+  tldr.commands-wrapped: "--version, init, doctor, daemon status, stats, semantic (probe)"
 ---
 
 # tldr-setup-check
@@ -23,7 +23,7 @@ Activate this skill when:
 - **Verifying a fresh install** — user just installed tldr and wants to confirm everything's wired up
 - **Underuse detection** — the LLM notices the user is doing things tldr could do better (e.g., reading many files to find code, instead of `tldr search`)
 
-**This skill diagnoses; it does NOT manage.** Under **ADR-10**, daemon-capable commands need a running daemon — its lifecycle is handled by a supervisor (e.g. `tldr-ctl`) if installed, or directly via `tldr daemon start` (with `--oneshot` as the per-command local escape). For daemon/cache health diagnostics, refer to the **`tldr-runtime`** skill.
+**This skill diagnoses setup.** Under **ADR-10**, daemon-capable commands need a running daemon. Initialize a project with idempotent `tldr init`; for a session-only daemon use `tldr daemon start -p "$(pwd)"`, and for a single local analysis use `--oneshot`. For daemon/cache health diagnostics, refer to **`tldr-runtime`**.
 
 ## What `tldr` is — orientation for LLMs
 
@@ -67,17 +67,27 @@ echo "Installed: $INSTALLED  |  Latest: $LATEST"
 - ⚠️ Installed < latest → nudge the user: "Your tldr ($INSTALLED) is behind latest ($LATEST). Upgrade per the [parcadei/tldr-code](https://github.com/parcadei/tldr-code) repo to get recent commands and bug fixes."
 - ❌ `curl` not installed or returns empty → skip this step; tell the user to manually compare against [the releases page](https://github.com/parcadei/tldr-code/releases)
 
-### Step 3 — Is semantic search built in?
+### Step 3 — Is this project initialized?
+
+```bash
+tldr init
+```
+
+- ✅ Status reports the daemon running and warm queued or ready → proceed. Re-running init is safe.
+- ⏳ Warm is asynchronous; no separate per-session `tldr warm` is required.
+- 💡 `tldr init --remove` tears down the project service while retaining config, caches, and logs.
+
+### Step 4 — Is semantic search built in?
 
 ```bash
 tldr semantic --help 2>&1 | head -1
 ```
 
-- ✅ See usage output (`Usage: tldr semantic ...`) → semantic search is built in. **Proceed to Step 3b.**
+- ✅ See usage output (`Usage: tldr semantic ...`) → semantic search is built in. Proceed to Step 4b.
 - ❌ See `error: unrecognized subcommand 'semantic'` → semantic was NOT compiled in. Fix: reinstall tldr with `--features semantic` (typically `cargo install --git https://github.com/parcadei/tldr-code --features semantic`)
 - ⚠️ Note: without `semantic`, the user can still use BM25-based `tldr search`, structural similarity via `tldr similar`/`tldr dice`, and everything else. They just lose natural-language concept search.
 
-### Step 3b — Is the embedding index warm? (semantic pre-flight)
+### Step 4b — Is the semantic index warm? (semantic pre-flight)
 
 > **Note**: `tldr semantic` is daemon-served ("one warm path") — it needs a running daemon with a warm vector index and does NOT build an index inline. This step checks whether that index is ready.
 
@@ -85,25 +95,13 @@ Check daemon + semantic-index readiness:
 
 ```bash
 tldr daemon status -p "$(pwd)"        # inspect the "semantic_index" state: warm / building / cold
-# or, if a supervisor manages this project:
-tldr-ctl status
 ```
 
-- ✅ Daemon running and `semantic_index` reports `warm` (or the supervisor reports the index ready) → run `tldr semantic` directly.
-- ❌ No daemon → start one (`tldr daemon start -p "$(pwd)"`); until then `semantic` errors `Error: daemon not started — run tldr daemon start`.
-- ⏳ `semantic_index` is `building`/`cold` → the index is still warming; re-check. A supervisor (`tldr-ctl status`) may be building it.
+- ✅ Daemon running and `semantic_index` reports `warm` → run `tldr semantic` directly.
+- ❌ No daemon → run `tldr init` (preferred project bring-up) or `tldr daemon start -p "$(pwd)"` (session-only).
+- ⏳ `semantic_index` is `building` → init's daemon warm job is still running; poll status. Do not run standalone `tldr embed` while the daemon owns the project—it refuses.
 
-**Verified first-run times** (Stock-Monitor, 373 meaningful source files / ~176K LOC, Apple Silicon ARM64):
-
-| Scope | Chunks | Model | First-run time |
-|---|---|---|---|
-| `.` (full repo incl. dist artifacts) | 17,188 | arctic-m | **36.46 min** |
-| `backend/` only | 1,397 | arctic-m | ~3 min (est.) |
-| `webui/src/` only | ~2,000 | arctic-m | ~4 min (est.) |
-
-After the index is built, subsequent `tldr semantic` queries complete in **~260 ms**. Re-running `tldr embed` on an unchanged path completes in **~2.5 seconds** (all cache hits).
-
-### Step 4 — Are language analyzers installed for the user's stack?
+### Step 5 — Are language analyzers installed for the user's stack?
 
 ```bash
 tldr doctor
@@ -113,7 +111,7 @@ tldr doctor
 - ⚠️ Some languages missing → tldr's `--install` only auto-installs analyzers for 7 of ~15 detected languages (go, kotlin, lua, python, ruby, rust, swift). If the user works in a different language, the analyzer may need manual setup or upstream support
 - 💡 If a language IS installable, suggest: `tldr doctor --install <lang>` (or similar — check `tldr doctor --help` for exact flag)
 
-### Step 5 — Is the daemon running? (performance check)
+### Step 6 — Is the daemon running? (performance check)
 
 ```bash
 tldr daemon status -p "$(pwd)"
@@ -123,9 +121,9 @@ tldr daemon status -p "$(pwd)"
 
 - ✅ Daemon running with non-zero Salsa counters → routing is active, user gets ~35× speedup
 - ✅ Daemon running but Salsa counters are 0/0 → daemon is up but no commands have routed through it yet. Run `tldr dead .` to generate traffic and re-check. See `tldr-runtime` for diagnostics
-- ❌ Daemon not running → start one (`tldr daemon start -p "$(pwd)"`), or if a supervisor (`tldr-ctl`) manages this project it will restart it. Under ADR-10, daemon-capable commands fail loudly until one is up (or run them with `--oneshot`).
+- ❌ Daemon not running → run `tldr init` or start a session daemon with `tldr daemon start -p "$(pwd)"`. Under ADR-10, daemon-capable commands fail loudly until one is up (or run an analysis command with `--oneshot`).
 
-### Step 6 — How much has tldr saved? (telemetry)
+### Step 7 — How much has tldr saved? (telemetry)
 
 ```bash
 tldr stats
@@ -134,7 +132,7 @@ tldr stats
 - ✅ Non-trivial token-savings figure → tldr is paying off
 - ⚠️ Empty stats → **in v0.4.0 this is always expected — two confirmed upstream bugs.** (1) Most commands bypass the daemon (`smells`, `complexity`, `context`, `slice`, `search`, `semantic`, and all audit/metric commands). (2) Even the 8 commands that DO route through the daemon (`tree`, `structure`, `extract`, `calls`, `impact`, `dead`, `imports`, `importers`) never record usage data. Do not troubleshoot empty stats in v0.4.0. Use `tldr daemon status -p "$(pwd)"` Salsa counters as the routing health signal instead. Track both bugs at [parcadei/tldr-code](https://github.com/parcadei/tldr-code).
 
-### Step 7 — Ensure AGENTS.md has tldr instructions (hash-verified)
+### Step 8 — Ensure AGENTS.md has tldr instructions (hash-verified)
 
 This step bootstraps or updates the project's `AGENTS.md` so that future agent sessions always know to use tldr. Hash-based: re-running is a true no-op when content is current; updates automatically when `agent-rules.md` changes on GitHub.
 
@@ -195,10 +193,10 @@ When the user is technically working but not getting tldr's full value:
 
 | Symptom | What's wrong | Where to fix |
 |---------|--------------|--------------|
-| `tldr daemon status -p "$(pwd)"` says not running | No daemon up — daemon-capable commands fail loudly (ADR-10) | Start one: `tldr daemon start -p "$(pwd)"` (or let a supervisor restart it), or use `--oneshot` per command |
+| `tldr daemon status -p "$(pwd)"` says not running | No daemon up — daemon-capable commands fail loudly (ADR-10) | Run `tldr init`, start a session daemon with `tldr daemon start -p "$(pwd)"`, or use `--oneshot` on an analysis command |
 | Daemon running but `tldr stats` empty | Commands fell back to direct execution and ran without daemon IPC — check `tldr daemon status -p "$(pwd)"` Salsa counters | `tldr-runtime` → check Salsa counters; run `tldr dead .` to generate traffic |
 | `tldr semantic --help` says unrecognized | Semantic search not compiled in | Reinstall with `--features semantic` |
-| `tldr semantic` errors `daemon not started` | No daemon running — `semantic` is daemon-served ("one warm path") | Start a daemon (`tldr daemon start -p "$(pwd)"`) and let its vector index warm; a supervisor (`tldr-ctl status`) may build it |
+| `tldr semantic` errors `daemon not started` | No daemon running — `semantic` is daemon-served | Run `tldr init`, then poll `tldr daemon status -p "$(pwd)"` until `semantic_index` is warm |
 | Multiple `tldr semantic` processes running simultaneously | Agent spawned duplicate queries | Kill duplicates (`pkill -f "tldr semantic"`); `semantic` is daemon-served — don't run concurrent index builds |
 | `tldr --version` shows behind by 2+ releases | Outdated; missing recent commands and bug fixes | Upgrade per [parcadei/tldr-code](https://github.com/parcadei/tldr-code) |
 | `tldr doctor` shows the user's language missing | No analyzer installed | Run `tldr doctor --install <lang>` if supported; otherwise check upstream |
@@ -208,8 +206,8 @@ When the user is technically working but not getting tldr's full value:
 
 - **`command not found: tldr`** — install per [parcadei/tldr-code](https://github.com/parcadei/tldr-code)
 - **No semantic search** — rebuild with `--features semantic`
-- **`tldr semantic` errors `daemon not started`** — it's daemon-served ("one warm path") and needs a running daemon with a warm vector index (it no longer builds inline). Start a daemon (`tldr daemon start -p "$(pwd)"`); a supervisor (`tldr-ctl status`) may be building the index. Kill any rogue processes if needed: `pkill -f "tldr semantic"`.
-- **Daemon is not running** — start one with `tldr daemon start -p "$(pwd)"`, or if a supervisor (`tldr-ctl`) manages this project it will restart it. Under ADR-10, daemon-capable commands fail loudly until a daemon is up; `--oneshot` runs a single command locally.
+- **`tldr semantic` errors `daemon not started`** — run `tldr init`, then poll `tldr daemon status -p "$(pwd)"`; `semantic_index: building` is normal while init's warm job runs.
+- **Daemon is not running** — prefer `tldr init` for project lifecycle or use `tldr daemon start -p "$(pwd)"` for a session. Under ADR-10, daemon-capable commands fail loudly until a daemon is up; `--oneshot` runs a single analysis locally.
 - **`tldr stats` is empty** — in v0.4.0 this is always expected (known upstream bug). Use `tldr daemon status -p "$(pwd)"` Salsa counters as the health signal instead.
 - **Permission errors when tldr writes its state** — check ownership of tldr's home state directory, where it writes its daemon socket, caches, and stats
 - **Curl fails on the version-check step** — no network; tell the user to manually visit [releases](https://github.com/parcadei/tldr-code/releases)
@@ -217,7 +215,6 @@ When the user is technically working but not getting tldr's full value:
 ## See also
 
 - **`tldr-runtime`** — for diagnosing daemon health, inspecting Salsa counters, and checking cache state. This skill (`tldr-setup-check`) checks the full installation; `tldr-runtime` checks daemon and cache health.
-- **`tldr-cli-demon`** (`tldr-ctl`) — an optional supervisor that can manage the daemon lifecycle (start/stop, warm, embed) when installed. See [tldr-cli-demon](https://github.com/udhaya10/tldr-cli-demon).
 - The 13 other tldr-* skills — what to USE tldr for once setup is verified (locate code, trace impact, audit security, etc.)
 - [parcadei/tldr-code](https://github.com/parcadei/tldr-code) — the underlying CLI (install, releases, source)
 - [udhaya10/tldr-agent-skills](https://github.com/udhaya10/tldr-agent-skills) — this skill set

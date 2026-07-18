@@ -20,6 +20,26 @@ See also: [agent-oriented tool card](../../tool-cards/ops/warm.md).
 
 ---
 
+## Re-audit 2026-07-18 — init lifecycle + WarmJob semantic step (HARD PROBED)
+
+> **Binary pin:** `tldr 0.4.0` SHA-256 `3c8e6837ce7037fc19eb7eecfdbb4ec09587a25092b4de770a98e4e83d08ddab`. Live probes same day as `init` dossier.
+
+### Corrections to prior claims
+
+1. **Daemon WarmJob is NOT World-1-only anymore (when routed via running daemon).** After `tldr init` / `daemon start`, status showed `semantic_index.state: "building"` and `liveness.busy: [{ "label": "warm-build" }]` while graph warm ran. Daemon-side warm queues the multi-step WarmJob (call graph + structure + tree + **semantic store**). The CLI help one-liner still says "call graph cache" — **help text lags behavior**; agents should trust status `semantic_index` + busy label, not help alone.
+2. **Blessed interactive bring-up is `tldr init`**, not manual `daemon start && warm`. Init queues warm (`warm: "queued_or_ok"` in init JSON). Expert force rebuild remains `tldr warm <path>`.
+3. **Async ack confirmed:** init returns before warm finishes; poll `tldr daemon status -p <project>`.
+4. **Journal 09 / older "warm does not touch semantic"** is **stale for daemon WarmJob path**. BM25 `search` remains independent (still not fixed by warm).
+
+### Unchanged
+
+- `--oneshot` still on warm help.
+- `tldr warm` remains valid expert/CLI surface.
+- Do not run heavy warm concurrently across agents on the same machine without coordination.
+
+
+---
+
 ## Re-audit 2026-06-30 — what changed since the 2026-05-22 audit
 
 This re-audit was done with **read-safe probes only** (`tldr warm --help`, plus `--oneshot`/ADR-10 probes on a sibling daemon-capable command). **`tldr warm` itself was NOT executed** — it has cache/process side effects and is concurrency-hazardous across parallel agents. Claims that could only be confirmed by actually running warm are labelled **"unverified this re-audit"** below and inline. Concrete deltas for THIS command:
